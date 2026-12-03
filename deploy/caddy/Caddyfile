@@ -1,0 +1,72 @@
+# DEPLOY-2: jediný veřejný vstup. /api/* -> backend, vše ostatní -> Next.js frontend.
+#
+# ESL_SITE_ADDRESS  — doménové jméno (např. esl.firma.cz nebo esl.lan)
+# ESL_TLS           — TLS varianta (dosadí se do direktivy `tls`):
+#   internal                                   vlastní interní CA Caddy (LAN; klienti musí důvěřovat root CA,
+#                                              viz deploy/README.md)
+#   /certs/fullchain.pem /certs/privkey.pem    vlastní certifikát (soubory do deploy/caddy/certs/)
+#   admin@firma.cz                             veřejný Let's Encrypt/ZeroSSL (doména musí být veřejně dosažitelná na 80/443)
+{
+	admin off
+	# Sjednocený JSON access log (bez query stringu se neobejdeme — Caddy loguje URI; tokeny v URL aplikace nepoužívá).
+	log {
+		output stdout
+		format json
+	}
+}
+
+{$ESL_SITE_ADDRESS} {
+	tls {$ESL_TLS}
+	encode zstd gzip
+
+	# SEC-PROD-4: strop velikosti request body (větší -> 413). Největší legitimní JSON (šablona se
+	# 100 prvky, kampaň se stovkami položek) je řádově desítky kB; případný budoucí import souborů
+	# dostane vlastní route s vlastním limitem, ne globálně neomezené body.
+	# 8A-SCALE-2F (ADR 8A-SCALE-2F/6): import cen pokladny je ta route — strop = POS_IMPORT_MAX_BYTES_CEILING (100 MB,
+	# 10^8 B); skutečný limit tenantu (konfigurace zdroje, výchozí 10 MB) hlídá backend z hlavičky i z přijatých bajtů.
+	@pos_import path /api/pos/prices/import
+	@not_pos_import not path /api/pos/prices/import
+	request_body @not_pos_import {
+		max_size 1MB
+	}
+	request_body @pos_import {
+		max_size 100MB
+	}
+
+	header {
+		# HSTS bez includeSubDomains/preload: deployment negarantuje HTTPS pro všechny subdomény
+		# zákaznické domény (ESL_HSTS lze v .env.production rozšířit, pokud to platí).
+		Strict-Transport-Security "{$ESL_HSTS}"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		Cross-Origin-Opener-Policy "same-origin"
+		Cross-Origin-Resource-Policy "same-origin"
+		X-Permitted-Cross-Domain-Policies "none"
+		# 8A-2B-12A: Content-Security-Policy nastavuje APLIKACE — frontend s nonce pro každou odpověď (frontend/src/
+		# middleware.ts: script-src bez unsafe-inline / unsafe-eval), API `default-src none` (backend/app/core/
+		# security_headers.py). Proxy ji proto NEPŘEPISUJE; níže je jen záchranná politika pro odpověď, která by žádnou
+		# neměla (statický soubor, chybová stránka proxy). `?` = nastavit jen když hlavička chybí.
+		?Content-Security-Policy "default-src 'self'; frame-ancestors 'none'; base-uri 'self'; object-src 'none'; form-action 'self'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; frame-src 'none'; manifest-src 'self'"
+		-Server
+		-X-Powered-By
+	}
+
+	# Caddy ignoruje X-Forwarded-* od klienta (nedůvěryhodný) a nastaví vlastní;
+	# backend jim věří jen od statické IP této proxy (FORWARDED_ALLOW_IPS).
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	# SEC-PROD-3: aplikace nepoužívá next/image — vestavěný Image Optimization endpoint Next.js
+	# se nevystavuje (aplikace ho nepoužívá; zavedeno při Next 14.2). Aktuálně Next 15.5.28 (oprava GHSA-2464-fhr4-w9xw —
+	# RCE v Image Optimization API přes SVG / sharp — a GHSA-p3m5-59mp-jv5r); blokace zůstává jako obrana do hloubky.
+	handle /_next/image* {
+		respond 404
+	}
+
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

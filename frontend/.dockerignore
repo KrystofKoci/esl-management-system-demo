@@ -1,0 +1,21 @@
+# DEPLOY-2: host node_modules a dev .next se NIKDY nekopírují do build contextu —
+# production build si vytvoří vlastní .next uvnitř image.
+node_modules
+.next
+out
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.git
+.gitignore
+npm-debug.log*
+tsconfig.tsbuildinfo
+Dockerfile
+.dockerignore
+# E2E-2: Playwright testy a artefakty nepatří do production image
+e2e
+playwright.config.ts
+playwright-report
+test-results

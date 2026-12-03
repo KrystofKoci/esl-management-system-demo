@@ -1,0 +1,28 @@
+{
+  "ticket": "8A-SCALE-1F",
+  "declared_before_first_measurement": "2026-10-13",
+  "time_rule": "both_runs",
+  "note": "Perf gate ticketu 8A-SCALE-1F (sekce 11): varianty H = kod pred zmenou (4f98130 = 8A-SCALE-1, aplikacni kod shodny s 8A-2B-11BP), N = tento strom. Stejna metodika a stejne casove limity jako gate 8A-2B-11BP. Kriteria: (1) citace hot path (worst i shared: sql / transactions / commits) a poll (run 1, run 2) N = H PRESNE a H = reference 11BP presne — hot path, shared ani poll se v tomto ticketu nemeni; (2) citac 'dispatcher sql/tick' se meni ZAMERNE (viz counters.explained) a jeho determinismus se prokazuje znovu (PERF_DETERMINISM=1, 10 kol); 'dispatcher starved stores' a 'dispatcher budget violations' zustavaji 0; (3) casy: median parovych rozdilu N proti H <= +5 %, regrese jen pri prekroceni v OBOU bezich (ADR 8A-2B-11P/1), kazdy beh >= 8 parovych kol. Kriteria se po prvnim vysledku nemeni.",
+  "min_rounds": 8,
+  "reference": {"dir": "8a-2b-11bp", "map": {"P": "P", "B": "B", "H": "N"}},
+  "counters": [
+    {"new": "N", "base": "H", "explained": {
+      "dispatcher sql/tick": {
+        "max_increase": 4,
+        "why": "12 -> 16 prikazu na tick s jednou skupinou rozpoctu (ADR 8A-SCALE-1F/1, /3, /6). Tick je nove sweep + vyber skupiny: sweep 5 (zamek sweepu, propadla prevzeti, osirele pokusy LOST_EXECUTOR, terminy, circuity) + 2 (skupiny s praci, aktivni operace) + vyber skupiny 9 (stav skupiny = kurzor + limity + adapter, circuity skupiny, rady za kurzorem, kandidati, zamek rozpoctu, aktivni operace POD zamkem, rezimy prodejen, prevzeti, kurzor). Drive 12: zamek, propadla prevzeti, terminy, circuity, aktivni, hlavy rad, limity connection, kurzor, kandidati, rezimy prodejen, prevzeti, zapis kurzoru. Pribyly: zamek rozpoctu oddeleny od zamku sweepu (+1), druhe cteni aktivnich operaci pod zamkem (+1; vyber uz nebezi pod zamkem rozpoctu), sweep osirelych pokusu (+1), seznam skupin (+1). Pevne cislo na skupinu rozpoctu; neroste s prodejnami ani s frontou (test_tick_cost_does_not_grow_with_stores_or_backlog)."
+      }
+    }}
+  ],
+  "scenario_counters": [
+    {"variant": "N", "scenario": "compliance", "base_scenario": "worst", "counter": "sql", "devices": 200,
+     "max_increase_per_device": 1, "equals_counter": "price_history_statements",
+     "why": "Beze zmeny proti 8A-2B-11BP: se zapnutymi nalezitostmi nejvys +1 SQL na zarizeni; rozdil = pocet cteni historie ceny."}
+  ],
+  "times": [
+    {"metric": "hot path wall [worst]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti kodu pred zmenou median nejvys +5 %"},
+    {"metric": "hot path wall [shared]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti kodu pred zmenou median nejvys +5 %"},
+    {"metric": "poll run 1 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti kodu pred zmenou median nejvys +5 %"},
+    {"metric": "poll run 2 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti kodu pred zmenou median nejvys +5 %"},
+    {"metric": "dispatcher tick median", "new": "N", "base": "H", "max": 5.0, "why": "cas ticku nejvys +5 %"}
+  ]
+}

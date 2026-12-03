@@ -1,0 +1,23 @@
+# DEPLOY-2: nic z toho se nesmí dostat do image (prod ani dev build contextu).
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+.git
+.gitignore
+**/__pycache__
+**/*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+celerybeat-schedule*
+*.dump
+backups/
+C:
+test_*.py
+Dockerfile
+.dockerignore

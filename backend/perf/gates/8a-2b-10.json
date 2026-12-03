@@ -1,0 +1,20 @@
+{
+  "ticket": "8A-2B-10",
+  "declared_before_first_measurement": "2026-10-09",
+  "tolerance": 5.0,
+  "min_rounds": 8,
+  "explained": {
+    "hot path sql": {
+      "max_increase": 400,
+      "reason": "Render mimo transakci: pri miss cache artefaktu (jednou na ruzny render_key v procesu) se priprava zarizeni zopakuje a pribude lookup + zapis artefaktu. Mez = +2 SQL na zarizeni (200 zarizeni)."
+    },
+    "hot path transactions": {
+      "max_increase": 400,
+      "reason": "Pri miss cache: rollback pripravy + kratke transakce lookupu a zapisu artefaktu (jen pro ruzne render_key)."
+    },
+    "hot path commits": {
+      "max_increase": 400,
+      "reason": "Pri miss cache: commit lookupu a commit zapisu artefaktu (jen pro ruzne render_key)."
+    }
+  }
+}

@@ -1,0 +1,252 @@
+# 8A-SCALE-1: IZOLOVANÝ stack pro zátěžový test 50 000 / 100 000 cenovek (projekt `esl-scale`, vlastní síť a volumes).
+#   bash scripts/perf/scale.sh 50000            # celý test jedním příkazem (viz hlavička skriptu)
+# Nikdy se nedotýká DEV (projekt esl-management-system2), produkce ani perf stacku esl-bench.
+#
+# Stejný image jako perf gate (target `bench` = produkční image + knihovna pro starší měřené varianty) a PRODUKČNÍ
+# uspořádání procesů z docker-compose.prod.yml: API (uvicorn, WEB_CONCURRENCY), worker fronty `celery` (periodické
+# úlohy, tick dispatcheru), worker fronty `updates` (odesílání na hardware), worker fronty `polling`, beat se
+# standardním rozvrhem. PostgreSQL 16 a Redis 7 s výchozí konfigurací jako v produkčním compose.
+# ROZDÍLY proti produkčním výchozím hodnotám (ovlivňují výsledek, jsou v reportu):
+#   SCALE_CELERY_CONCURRENCY (výchozí 4; produkční výchozí 2).
+# Od 8A-SCALE-1F odpovídá rozložení workerů produkčnímu profilu: části dávek 8 procesů (SCALE_UPDATES_CONCURRENCY,
+# jen příprava a render), dispatcher vlastní worker (2), odesílání 8 replik × 16 vláken (SCALE_HARDWARE_REPLICAS /
+# SCALE_HARDWARE_THREADS). V SCALE-1 odesílalo 32 procesů fronty `updates` (tehdy čtyřnásobek produkční hodnoty).
+# PostgreSQL navíc loguje čekání na zámek nad 100 ms (log_lock_waits, deadlock_timeout) — jen měření.
+# Časové prahy jsou PROVOZNÍ (žádné fixace jako v esl-bench): nápověda režimů 5 s, heartbeat gateway 60 s.
+# Jména hostů a databáze jsou stejná jako v esl-bench (db-bench / redis-bench / esl_bench), protože je vyžaduje
+# fail-closed pojistka perf/guard.py; projekty jsou oddělené sítí i volumes.
+name: esl-scale
+
+x-image: &image
+  image: esl-scale-backend:local
+
+# ESL_SQL_GAP_TRACE_MS (jen tento stack): log `sql_gap_in_transaction`, když transakce mezi dvěma příkazy stojí déle
+# než mez — s místem v kódu (app/core/sql_gap_trace.py). Platí pro všechny workery přes společné prostředí níže.
+x-env: &env
+  ENVIRONMENT: benchmark
+  ESL_BENCH_STACK: esl-bench
+  DEBUG: "false"
+  LOG_LEVEL: INFO
+  ESL_SQL_GAP_TRACE_MS: "${SCALE_SQL_GAP_TRACE_MS:-150}"
+  # 8A-SCALE-1G: transakce delší než mez -> log `long_transaction` s úlohou (kritérium periodických úloh, jen tento stack).
+  ESL_TX_TRACE_MS: "${SCALE_TX_TRACE_MS:-1000}"
+  DATABASE_URL: postgresql+psycopg2://esl_bench:bench-only-not-a-secret@db-bench:5432/esl_bench
+  REDIS_URL: redis://:bench-only-not-a-secret@redis-bench:6379/0
+  CELERY_BROKER_URL: redis://:bench-only-not-a-secret@redis-bench:6379/0
+  CELERY_RESULT_BACKEND: redis://:bench-only-not-a-secret@redis-bench:6379/1
+  JWT_SECRET_KEY: bench-only-jwt-secret-not-for-production-use-000000
+  JWT_ALGORITHM: HS256
+  DEFAULT_TENANT_SLUG: scale-1
+  CORS_ORIGINS: "[]"
+  ENABLE_API_DOCS: "false"
+  NOTIFY_EMAIL_ENABLED: "false"
+  PUBLIC_BASE_URL: http://backend:8000
+  MFA_REQUIRED_FOR_ADMINS: "false"
+
+# 8A-SCALE-2F po běhu 8: logování explicitně (dřív výchozí driver Dockeru — po aktualizaci `local` s rotací, log
+# dispatch přišel o S1/S2). Úplné logy si harness stejně ukládá sám od startu stacku (scripts/perf/scale.sh,
+# logs/raw/); driver drží jen rezervu pro ruční `docker logs`. SCALE_LOG_MAX_SIZE jen pro zkoušku nezávislosti sběru.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "${SCALE_LOG_MAX_SIZE:-200m}"
+    max-file: "10"
+
+x-depends: &depends
+  db-bench:
+    condition: service_healthy
+  redis-bench:
+    condition: service_healthy
+
+services:
+  backend:
+    logging: *logging
+    build:
+      context: ./backend
+      target: bench
+    <<: *image
+    environment:
+      <<: *env
+      WEB_CONCURRENCY: ${SCALE_WEB_CONCURRENCY:-2}
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "live"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on: *depends
+    networks: [scale]
+
+  celery_worker:
+    logging: *logging
+    <<: *image
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/5): recyklace procesu po 50 úlohách (~20 min při ~2,5 úlohy/min na proces) — paměť
+    # minutových úloh tak nemá čas narůst (SCALE-2: +20,6 % za 108 min, 1000 úloh se za běh nikdy nedosáhlo).
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "celery", "--concurrency=${SCALE_CELERY_CONCURRENCY:-4}", "--max-tasks-per-child=${SCALE_CELERY_MAX_TASKS_PER_CHILD:-50}"]
+    environment:
+      <<: *env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    depends_on: *depends
+    networks: [scale]
+
+  # 8A-SCALE-1F: vlastní fronta a worker dispatcheru (tick, doplnění slotů, zdraví bran, sweepy) — jako produkce.
+  celery_worker_dispatch:
+    logging: *logging
+    <<: *image
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "dispatch", "--concurrency=2", "--prefetch-multiplier=1", "--max-tasks-per-child=5000"]
+    environment:
+      <<: *env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    depends_on: *depends
+    networks: [scale]
+
+  # Části dávek (příprava a render) — produkční výchozí počet procesů. Od 8A-SCALE-1F tento worker NEODESÍLÁ.
+  celery_worker_updates:
+    logging: *logging
+    <<: *image
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "updates", "--concurrency=${SCALE_UPDATES_CONCURRENCY:-8}", "--prefetch-multiplier=1", "--max-tasks-per-child=200"]
+    environment:
+      <<: *env
+      DB_POOL_SIZE: "1"
+      DB_MAX_OVERFLOW: "1"
+    depends_on: *depends
+    networks: [scale]
+
+  # 8A-SCALE-1F: odesílání — pool vláken, kapacita repliky × vlákna = 8 × 16 = 128 (rozpočet připojení 100 + 25 %),
+  # stejně jako produkční výchozí hodnoty. `restart: unless-stopped`: S5 zabíjí jeden z těchto kontejnerů (kill -9)
+  # a Docker ho vrátí; zastavený stack se po restartu Dockeru / WSL sám nespustí (ADR 8A-SCALE-2F/14).
+  celery_worker_hardware:
+    logging: *logging
+    <<: *image
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "hardware", "--pool=threads", "--concurrency=${SCALE_HARDWARE_THREADS:-16}", "--prefetch-multiplier=1"]
+    restart: unless-stopped
+    deploy:
+      replicas: ${SCALE_HARDWARE_REPLICAS:-8}
+    environment:
+      <<: *env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "1"
+    depends_on: *depends
+    networks: [scale]
+
+  celery_worker_polling:
+    logging: *logging
+    <<: *image
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/16): pool vláken (1 vlákno) místo forku na každý průchod — paměť je plošina, ne pila
+    # (prefork + --max-tasks-per-child=1: každý průchod v čerstvém dítěti, copy-on-write stránek rodiče = +70 %).
+    # Hlavní vlákno dál obsluhuje broker a ping (`ops_cli worker`).
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "polling", "--pool=threads", "--concurrency=1", "--prefetch-multiplier=1"]
+    environment:
+      <<: *env
+      DB_POOL_SIZE: "4"          # 8A-SCALE-1G: jako produkce (souběžné gateway vlny)
+      DB_MAX_OVERFLOW: "2"
+      # Paměťový soak (ADR 8A-SCALE-2F/16): diagnostický hook app/core/memdiag.py jen se SCALE_MEMDIAG=1 (výchozí vypnuto).
+      ESL_MEMDIAG: "${SCALE_MEMDIAG:-0}"
+      ESL_MEMDIAG_DIR: /memdiag
+      ESL_MEMDIAG_INTERVAL_S: "${SCALE_MEMDIAG_INTERVAL_S:-900}"
+    volumes:
+      - "${SCALE_MEMDIAG_DIR:-scale_memdiag}:/memdiag"
+    depends_on: *depends
+    networks: [scale]
+
+  celery_beat:
+    logging: *logging
+    <<: *image
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    environment:
+      <<: *env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    depends_on: *depends
+    networks: [scale]
+
+  migrate:
+    logging: *logging
+    profiles: ["tools"]
+    <<: *image
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment:
+      <<: *env
+    depends_on: *depends
+    networks: [scale]
+
+  runner:
+    logging: *logging
+    # Jednorázové příkazy (generátor, scénáře, vyhodnocení). Harness se připojuje ze stromu, výsledky jdou do repa.
+    profiles: ["tools"]
+    <<: *image
+    command: ["python", "-m", "perf.scale_run", "--help"]
+    environment:
+      <<: *env
+      BENCH_RESULTS_DIR: /results
+      SCALE_RUN_DIR: ${SCALE_RUN_DIR:-}
+      DB_POOL_SIZE: "8"
+      DB_MAX_OVERFLOW: "4"
+    volumes:
+      - ./backend/perf:/app/perf:ro
+      - ./backend/perf/results/${SCALE_RESULTS:-scale-1f}:/results
+    depends_on: *depends
+    networks: [scale]
+
+  db-bench:
+    logging: *logging
+    image: postgres:16-alpine
+    # 8A-SCALE-2F: výchozích 64 MB /dev/shm nestačí na dynamickou sdílenou paměť (paralelní VACUUM / hash join):
+    # `VACUUM ANALYZE hardware_operations` po vývojovém běhu 5 končil "could not resize shared memory segment".
+    shm_size: 1gb
+    environment:
+      POSTGRES_USER: esl_bench
+      POSTGRES_PASSWORD: bench-only-not-a-secret
+      POSTGRES_DB: esl_bench
+    # 8A-SCALE-1F: čekání na zámek delší než 100 ms se loguje (kdo čekal, na co a kdo zámek držel) — měření zámků
+    # (p99 / max / průměr) i důkaz držitele jdou z logu PostgreSQL, ne ze vzorkování.
+    # 8A-SCALE-2F: auto_explain zapíše PLÁN (odhad, bez ANALYZE — nulová režie měření) každého příkazu delšího než 1 s,
+    # aby šlo dohledat změnu plánu v okamžiku, kdy nastala (vývojový běh 4: přepočet souhrnů 2–28 s na začátku S4).
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements,auto_explain", "-c", "pg_stat_statements.track=all",
+              "-c", "auto_explain.log_min_duration=1000", "-c", "auto_explain.log_analyze=off",
+              "-c", "log_lock_waits=on", "-c", "deadlock_timeout=100ms", "-c", "log_line_prefix=%m [%p] ",
+              # 8A-SCALE-2F (ADR 8A-SCALE-2F/12): bez JIT, stejně jako DEV a produkce.
+              "-c", "jit=off",
+              # 8A-SCALE-1G: příkaz delší než 1 s se loguje i s textem — držitel dlouhého zámku je pak dohledatelný.
+              "-c", "log_min_duration_statement=1000",
+              # 8A-SCALE-1G: WAL okna S2 musí přežít checkpointy do kroku `waldump` (vzorek pg_waldump); objem WAL nemění.
+              "-c", "wal_keep_size=8192MB",
+              # 8A-SCALE-1G (ADR 8A-SCALE-1G/5): stejné nastavení WAL jako produkce (docker-compose.prod.yml).
+              "-c", "checkpoint_timeout=15min", "-c", "max_wal_size=4GB", "-c", "wal_compression=lz4"]
+    volumes:
+      - scale_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U esl_bench -d esl_bench"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [scale]
+
+  redis-bench:
+    logging: *logging
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: bench-only-not-a-secret
+      REDISCLI_AUTH: bench-only-not-a-secret
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
+    volumes:
+      - scale_redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [scale]
+
+networks:
+  scale:
+
+volumes:
+  scale_pgdata:
+  scale_memdiag:
+  scale_redisdata:

@@ -1,0 +1,88 @@
+{
+ "ticket": "8A-SCALE-2F",
+ "declared_before_first_measurement": "2026-10-18",
+ "time_rule": "both_runs",
+ "note": "Perf gate ticketu 8A-SCALE-2F (sekce 6.2): varianty H = kod pred zmenou (4c1d917 = 8A-SCALE-2), N = tento strom. Stejna metodika a casove limity jako 8A-SCALE-1G. Kriteria: (1) citace hot path (worst i shared: sql / transactions / commits) a dispatcher sql/tick N = H PRESNE (hot path se nemeni; dispatcher ma dal 16 prikazu na tick, meni se jen jejich obsah: kandidati bez zamku, prevzeti se SKIP LOCKED, index s druhem kroku) a H = reference 8a-scale-1g presne (4c1d917 ma tentyz aplikacni kod jako bcc72d1); (2) citace pollu se meni ZAMERNE: plan pruchodu po 10 prodejnach (ADR 8A-SCALE-2F/4) = +3 prikazy na pruchod v bench (13 prodejen: seznam prodejen + zarizeni bez prodejny + 2 casti misto jednoho GROUP BY); determinismus zmenenych citacu se prokazuje znovu (PERF_DETERMINISM=1, 10 kol); (3) casy: median parovych rozdilu N proti H <= +5 %, regrese jen pri prekroceni v OBOU bezich, kazdy beh >= 8 parovych kol. Kriteria se po prvnim vysledku nemeni.",
+ "min_rounds": 8,
+ "reference": {
+  "dir": "8a-scale-1g",
+  "map": {
+   "P": "P",
+   "B": "B",
+   "H": "N"
+  }
+ },
+ "counters": [
+  {
+   "new": "N",
+   "base": "H",
+   "explained": {
+    "poll run 1 sql": {
+     "max_increase": 3,
+     "why": "Plan pruchodu po castech prodejen (ADR 8A-SCALE-2F/4): seznam prodejen + zarizeni bez prodejny + ceil(13/10) = 2 casti misto jednoho GROUP BY pres vsechna zarizeni. Pevny pocet na pruchod (ne na zarizeni)."
+    },
+    "poll run 2 sql": {
+     "max_increase": 3,
+     "why": "Totez pro druhy pruchod."
+    },
+    "poll run 1 gateway observations": {
+     "max_increase": 0,
+     "why": "Pozorovani trasy se nemeni."
+    },
+    "poll run 2 gateway observations": {
+     "max_increase": 0,
+     "why": "Totez pro druhy pruchod."
+    }
+   }
+  }
+ ],
+ "times": [
+  {
+   "metric": "hot path wall [worst]",
+   "new": "N",
+   "base": "H",
+   "max": 5.0,
+   "why": "hot path proti kodu pred zmenou median nejvys +5 %"
+  },
+  {
+   "metric": "hot path wall [shared]",
+   "new": "N",
+   "base": "H",
+   "max": 5.0,
+   "why": "hot path proti kodu pred zmenou median nejvys +5 %"
+  },
+  {
+   "metric": "poll run 1 wall",
+   "new": "N",
+   "base": "H",
+   "max": 5.0,
+   "why": "poll proti kodu pred zmenou median nejvys +5 % (ocekava se zlepseni)"
+  },
+  {
+   "metric": "poll run 2 wall",
+   "new": "N",
+   "base": "H",
+   "max": 5.0,
+   "why": "poll proti kodu pred zmenou median nejvys +5 % (ocekava se zlepseni)"
+  },
+  {
+   "metric": "dispatcher tick median",
+   "new": "N",
+   "base": "H",
+   "max": 5.0,
+   "why": "cas ticku nejvys +5 %"
+  }
+ ],
+ "scenario_counters": [
+  {
+   "variant": "N",
+   "scenario": "compliance",
+   "base_scenario": "worst",
+   "counter": "sql",
+   "devices": 200,
+   "max_increase_per_device": 1,
+   "equals_counter": "price_history_statements",
+   "why": "Beze zmeny proti 8A-2B-11BP: se zapnutymi nalezitostmi nejvys +1 SQL na zarizeni; rozdil = pocet cteni historie ceny."
+  }
+ ]
+}

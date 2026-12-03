@@ -1,0 +1,38 @@
+# 8A-2B-12A: výjimky pro pip-audit (scripts/security_scan.sh). Jeden řádek = ID zranitelnosti + zdůvodnění.
+# Výjimka bez zdůvodnění se nepřijímá; přezkoumat při každém upgradu dotčeného balíčku (DEVELOPMENT/SECURITY.md §4).
+#
+# --- Pillow 10.4.0: zranitelnosti v dekodérech a zpracování cizích obrázků ---
+# Aplikace otevírá VÝHRADNĚ PNG, které sama vyrobila (app/render/panel.py, app/hardware/content_fingerprint.py);
+# obrázek od uživatele ani z cizího zdroje nedekóduje. Upgrade na 12.x mění vykreslené pixely a tím otisky obsahu
+# všech cenovek (golden testy 8A-2B-10 neprojdou) — vyžaduje řízenou migraci otisků: vlastní ticket (backlog).
+PYSEC-2026-2249  # Pillow CVE-2026-25990: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.1.1 mění otisky (backlog).
+PYSEC-2026-2250  # Pillow CVE-2026-40192: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.2.0 mění otisky (backlog).
+PYSEC-2026-165   # Pillow CVE-2026-42308: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.2.0 mění otisky (backlog).
+PYSEC-2026-2874  # Pillow CVE-2026-42310: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.2.0 mění otisky (backlog).
+PYSEC-2026-2252  # Pillow CVE-2026-42311: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.2.0 mění otisky (backlog).
+PYSEC-2026-2253  # Pillow CVE-2026-54059: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-2255  # Pillow CVE-2026-55379: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-2257  # Pillow CVE-2026-55798: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-2256  # Pillow CVE-2026-55380: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-2254  # Pillow CVE-2026-54060: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-3453  # Pillow CVE-2026-59205: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-3451  # Pillow CVE-2026-59199: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-3493  # Pillow CVE-2026-54058: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-3454  # Pillow CVE-2026-59197: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-3494  # Pillow CVE-2026-59198: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-3495  # Pillow CVE-2026-59200: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+PYSEC-2026-3496  # Pillow CVE-2026-59204: dekodér / zpracování cizího obrázku; aplikace cizí obrázky nedekóduje. Oprava 12.3.0 mění otisky (backlog).
+# --- Pillow 10.4.0: advisories zveřejněné po 2026-10-20 (8A-SCALE-2F, security_scan 2026-10-21), oprava až 13.0.0 ---
+# Každá ověřena proti popisu v pip-audit 2026-10-21: žádná se netýká ImageFont / ImageDraw / FreeType (vykreslování
+# textu a kreslení aplikace používá). Aplikace dekóduje jen PNG z vlastního rendereru (Image.open v panel.py
+# a content_fingerprint.py; esl_renders.image_base64 a stav simulátoru jsou interní), nepřijímá nahrané obrázky,
+# PDF neukládá ani nepřipojuje, ImageMorph, EPS ani Ghostscript nepoužívá. Upgrade = backlog „Pillow 13 + nový
+# fingerprint_version“ (DECISIONS.md, Poznámky a backlog z 8A-SCALE-2F), před pilotem.
+GHSA-p4wg-p73j-c528  # Pillow CVE-2026-112895: PdfParser při Image.save(format="PDF", append=True), neomezená rekurze; aplikace PDF neukládá. Revize 2026-12-31.
+GHSA-65qm-jvmh-6pqg  # Pillow CVE-2026-112400: dekodér GIF (seek po DecompressionBombError), DoS; aplikace cizí obrázky nedekóduje. Revize 2026-12-31.
+GHSA-58r4-6rv3-gfh8  # Pillow CVE-2026-112397: PPM šířky 0 + ImageMorph.apply(), pád; aplikace PPM nedekóduje ani ImageMorph nepoužívá. Revize 2026-12-31.
+GHSA-pchr-8j38-3x4p  # Pillow CVE-2026-112896: TIFF uložení se zachovanou ColorMap, OOB čtení; aplikace TIFF nečte ani neukládá. Revize 2026-12-31.
+GHSA-q45j-58j2-45rg  # Pillow CVE-2026-112897: dekodér TIFF (krátké JPEG strips), neinicializovaná paměť v pixelech; aplikace cizí obrázky nedekóduje. Revize 2026-12-31.
+GHSA-462x-pgg6-55fp  # Pillow CVE-2026-112395: dekodér TIFF (_decodeTile), OOB čtení; aplikace cizí obrázky nedekóduje. Revize 2026-12-31.
+GHSA-c6hw-5grf-ff96  # Pillow CVE-2026-112404: dekodér TIFF (tile / RGBA), OOB čtení do pixelů; aplikace cizí obrázky nedekóduje. Revize 2026-12-31.
+GHSA-vx6w-vv9f-6gvg  # Pillow CVE-2026-112899: EPS load(scale) přes Ghostscript nad limit dekompresní bomby; aplikace EPS nedekóduje. Revize 2026-12-31.

@@ -1,0 +1,22 @@
+{
+  "ticket": "8A-SCALE-1",
+  "declared_before_first_measurement": "2026-10-13",
+  "note": "Kriteria zatezoveho testu 50 000 / 100 000 cenovek (sekce 3 ticketu). Zapsana pred prvnim merenim; zkusebni beh 3 000 cenovek slouzil jen k overeni harnessu a do vysledku se nepocita. Vyhodnocuje perf.scale_report pro kazdou velikost zvlast; FAIL kterehokoli tvrdeho kriteria = FAIL ticketu (nalez k oprave v dalsim kroku, kod aplikace se v tomto ticketu nemeni). Kriteria se po prvnim vysledku nemeni.",
+  "clarification_2026-10-13": "Upresneni zadavatele behem ticketu (po behu 50 000, behem behu 100 000): opakovane odeslani po nesouhlasu zpetneho cteni se vykazuje ODDELENE od duplicitnich odeslani a kazdy pripad se zaradi (zamerna chyba simulatoru x cteni driv, nez simulator dokoncil zapis) — perf/scale_readback.py, readback.json. Kriterium no_duplicate_physical_submits se proto pocita z duplicit bez techto opakovani; syrovy invariant (pocita oboji) zustava beze zmeny v kriteriu smoke_invariants. Ostatni kriteria a limity se nemenily.",
+  "sizes": [50000, 100000],
+  "hard": [
+    {"id": "no_duplicate_physical_submits", "rule": "invariant duplicate_physical_submits == 0 ve vsech scenarich"},
+    {"id": "smoke_invariants", "rule": "vsechny invarianty ze smoke (perf.scale_run.invariants) == 0 ve vsech scenarich"},
+    {"id": "budgets_never_exceeded", "rule": "vzorkovany soubeh (operace s aktivnim lease) <= limity dispatcheru: total, provider, store, gateway, device"},
+    {"id": "no_starved_store", "rule": "0 dvojic (prodejna, okno 60 s), kdy prodejna mela po cele okno praci a nedokoncila se v nem zadna jeji operace; scenare S1, S2, S5 a online cast S3; S4 se uvadi informativne (behem vyvolaneho vypadku Redisu nemuze postupovat nikdo, pro S4 plati kriterium dokonceni)"},
+    {"id": "s4_completes_without_intervention", "rule": "po vypadku Redisu 60 s uprostred S2 vse dobehne samo (completion.finished)"},
+    {"id": "s5_completes_without_intervention", "rule": "po kill -9 jednoho workeru uprostred S2 vse dobehne samo (completion.finished)"},
+    {"id": "dispatcher_tick_p95", "rule": "p95 doby ticku dispatcheru (log periodic_task_finished) < 1000 ms za cely beh velikosti", "max_ms": 1000},
+    {"id": "dashboard_overview_p95", "rule": "/api/dashboard/overview p95 < 300 ms behem S2", "max_ms": 300},
+    {"id": "summary_recompute", "rule": "prepocet souhrnu prodejen (S8, max z behu) < 5000 ms pri 100 000; pro 50 000 se uvadi stejny limit", "max_ms": 5000},
+    {"id": "no_lock_wait_over_1s", "rule": "zadny vzorek s cekanim na zamek > 1 s (pg_stat_activity, vzorkovani po 2 s) ve vsech scenarich"},
+    {"id": "db_connections_under_limit", "rule": "maximum spojeni k DB < max_connections PostgreSQL (100) a zadna chyba 'too many clients' v logu"},
+    {"id": "worker_memory_stable", "rule": "narust pameti kontejneru workeru (docker stats) mezi 10. minutou a koncem behu velikosti < 20 %", "max_growth_pct": 20}
+  ],
+  "informative": ["propustnost (potvrzene operace / s)", "doba od zmeny ceny po potvrzeni p50 / p95 / p99", "stari fronty (nejstarsi otevrena operace)", "CPU a pamet kontejneru", "velikost tabulek a WAL", "objem udalosti a auditu", "API: seznam prodejen, seznam ESL, detail prodejny", "porovnani s pokladnou (S7)", "doba pollu"]
+}

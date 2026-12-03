@@ -1,0 +1,23 @@
+{
+  "ticket": "8A-2B-11",
+  "declared_before_first_measurement": "2026-10-10",
+  "note": "Varianty: H = 8A-2B-9B (6ab548e, kod pred touto zmenou), N = tento strom. Scenare hot path: worst = kazde zarizeni jiny obsah, shared = stejny produkt na merenych zarizenich. Kriteria podle sekce 9 ticketu 8A-2B-11 (hot path oba scenare a poll proti 2B-9B median <= +5 %, tick dispatcheru nejvys +1 SQL a cas <= +5 %); po prvnim vysledku se nemeni. Mereni bezi se STORE_MODE_CACHE_SECONDS=3600 (docker-compose.bench.yml), aby pocet nacteni napovedy rezimu nezavisel na delce behu; v provozu je to nejvys 1 dotaz za 5 s na proces, nikdy dotaz na zarizeni.",
+  "min_rounds": 8,
+  "reference": {"dir": "8a-2b-9b", "map": {"P": "P", "B": "B", "H": "N"}},
+  "counters": [
+    {"new": "N", "base": "H", "explained": {
+      "dispatcher sql/tick": {"max_increase": 1, "reason": "Jeden mnozinovy dotaz na prodejny mimo LIVE za tick (jen kdyz jsou kandidati); nezavisi na poctu prodejen ani operaci. Ticket povoluje nejvys +1."},
+      "poll run 1 sql": {"max_increase": 1, "reason": "Jeden dotaz na prodejny mimo LIVE za cely beh pollu (zarizeni techto prodejen se nectou)."},
+      "poll run 2 sql": {"max_increase": 1, "reason": "Stejne jako poll run 1."},
+      "hot path sql [worst]": {"max_increase": 1, "reason": "Napoveda rezimu prodejen: jedno nacteni za proces a TTL, ne na zarizeni. Admission cte rezim ve stavajicim prikazu rozpoctu (zadny prikaz navic)."},
+      "hot path sql [shared]": {"max_increase": 1, "reason": "Stejne jako worst."}
+    }}
+  ],
+  "times": [
+    {"metric": "hot path wall [worst]", "new": "N", "base": "H", "max": 5.0, "why": "8A-2B-11 sekce 9: hot path proti 2B-9B median nejvys +5 %"},
+    {"metric": "hot path wall [shared]", "new": "N", "base": "H", "max": 5.0, "why": "8A-2B-11 sekce 9: hot path proti 2B-9B median nejvys +5 %"},
+    {"metric": "poll run 1 wall", "new": "N", "base": "H", "max": 5.0, "why": "8A-2B-11 sekce 9: poll proti 2B-9B median nejvys +5 %"},
+    {"metric": "poll run 2 wall", "new": "N", "base": "H", "max": 5.0, "why": "8A-2B-11 sekce 9: poll proti 2B-9B median nejvys +5 %"},
+    {"metric": "dispatcher tick median", "new": "N", "base": "H", "max": 5.0, "why": "8A-2B-11 sekce 9: cas ticku nejvys +5 %"}
+  ]
+}

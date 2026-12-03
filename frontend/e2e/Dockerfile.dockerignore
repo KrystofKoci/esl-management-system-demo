@@ -1,0 +1,8 @@
+# E2E-2: build context runneru — jen manifesty, tsconfig, playwright config a e2e testy.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!playwright.config.ts
+!e2e
+e2e/Dockerfile*

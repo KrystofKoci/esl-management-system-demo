@@ -1,0 +1,17 @@
+# 8A-2B-12A: konfigurace skenu tajemství (scripts/security_scan.sh). Výchozí pravidla gitleaks + výjimky níže.
+# Každá výjimka je ověřená ručně (report 8A-2B-12A): jde o testovací hodnoty, hashe obsahu a abecedu generátoru.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Testovací data a hashe, žádná skutečná tajemství"
+paths = [
+  '''backend/tests/''',                       # fixtures: testovací hesla, vzorový šifrovací klíč (bajty 0..31), padělané JWT
+  '''backend/test_.*\.py''',                  # starší integrační skripty se stejnými testovacími hodnotami
+  '''frontend/e2e/''',
+  '''backend/perf/results/''',                # výsledky měření (hashe, ID)
+  '''package-lock\.json''',
+]
+regexes = [
+  '''ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789''',   # abeceda dočasných hesel (users.py), ne tajemství
+]

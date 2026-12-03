@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1
+# SEC-PROD-4: image pro automatické šifrované zálohy (docker-compose.prod.yml služba `backup`).
+# Obsahuje jen python (stdlib), PostgreSQL 16 klienta (pg_dump/pg_restore/psql) a `age`.
+# Žádné klíče, hesla ani aplikační kód kromě app/backup_tool.py — vše dodá compose za běhu
+# (libpq prostředí, age recipients/identity soubory jako read-only mount).
+FROM python:3.12-alpine
+RUN apk add --no-cache postgresql16-client age \
+    && addgroup -S -g 10001 backup \
+    && adduser -S -D -H -u 10001 -G backup -h /backups -s /sbin/nologin backup \
+    && mkdir -p /backups /app/app \
+    && chown backup:backup /backups
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY app/__init__.py app/backup_tool.py ./app/
+USER backup
+CMD ["python", "-m", "app.backup_tool", "loop"]

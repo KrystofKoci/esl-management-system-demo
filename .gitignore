@@ -1,0 +1,78 @@
+# DEPLOY-2: secrets/konfigurace prostředí — nikdy do gitu.
+.env
+.env.*
+**/.env
+**/.env.*
+backend/.env
+frontend/.env*
+!**/.env.example
+!.env.production.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.age
+deploy/caddy/certs/*
+!deploy/caddy/certs/README.md
+
+# Zálohy DB / dumpy / archivy
+backups/
+*.dump
+*.sql.gz
+*.zip
+
+# Runtime / build artefakty
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage/
+backend/celerybeat-schedule*
+**/node_modules/
+frontend/.next/
+*.tsbuildinfo
+
+# E2E-2: generované secrets a artefakty E2E běhu
+.env.e2e
+e2e-artifacts/
+frontend/playwright-report/
+frontend/test-results/
+
+# SEC-PROD-4: age klíče záloh a lokální off-site cíl
+deploy/backup-keys/*
+!deploy/backup-keys/README.md
+deploy/backup-offsite/*
+!deploy/backup-offsite/README.md
+
+# 8A-0: performance výsledky — verzují se souhrny (json/csv/txt/md/log runnerů),
+# NE raw logy kontejnerů a request logy (stovky MB; zůstávají jen lokálně).
+perf-results/**/*.jsonl
+perf-results/**/log-*.txt
+# 8A-2B-8P: stav pro A/B měření (snímek simulátoru) — scripts/perf.sh ho generuje znovu (perf.make_ab_state).
+perf-results/ab-state/
+
+# 8A-0: lokální logy
+logs/
+npm-debug.log*
+
+# 8A-0: lokální nástroje / IDE / OS / dočasné soubory
+.claude/
+.codegraph/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+
+# 8A-2B-10: rozdílové obrázky golden katalogu (vznikají jen při neshodě)
+backend/tests/_golden_diff/
+security-artifacts/

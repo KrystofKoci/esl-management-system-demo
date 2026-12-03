@@ -1,0 +1,256 @@
+# PERF-1: IZOLOVANÝ BENCHMARK stack — NEPRODUKČNÍ, NIKDY nesdílí nic s dev / test / E2E / production.
+#
+#   docker compose -p esl-bench -f docker-compose.bench.yml up -d --build db-bench redis-bench
+#   docker compose -p esl-bench -f docker-compose.bench.yml run --rm migrate
+#   docker compose -p esl-bench -f docker-compose.bench.yml up -d backend celery_worker
+#   docker compose -p esl-bench -f docker-compose.bench.yml run --rm bench-runner python -m perf.seed --devices 1000
+#   docker compose -p esl-bench -f docker-compose.bench.yml run --rm bench-runner python -m perf.run poll
+#   docker compose -p esl-bench -f docker-compose.bench.yml down -v      # smaže JEN tento stack
+#
+# Postup a přehled workloadů: backend/perf/README.md
+#
+# Izolace:
+# - vlastní project name `esl-bench`, vlastní síť/subnet, vlastní image tag (esl-bench-backend:local),
+# - vlastní DB `esl_bench` na hostu `db-bench` a Redis `redis-bench` (volume esl_bench_pgdata/redisdata,
+#   `down -v` smaže jen je), ŽÁDNÉ host porty (dev 5432/6379/8000/3000 zůstávají nedotčené),
+# - ENVIRONMENT=benchmark + marker ESL_BENCH_STACK=esl-bench — seed/runner (backend/perf/guard.py)
+#   bez nich fail-closed odmítne běžet (a odmítne i jakoukoliv dev/test/e2e/prod DB či Redis).
+#
+# Production-like: stejný `prod` image target (uvicorn bez --reload, WEB_CONCURRENCY=2, Celery prefork
+# --concurrency=2 — defaulty z docker-compose.prod.yml), stejný PostgreSQL 16 (výchozí konfigurace jako
+# prod compose) a Redis (appendonly everysec, noeviction). Rozdíly vůči prod (viz README): bez Caddy,
+# bez Beat (periodické tasky spouští runner deterministicky), DB owner účet místo least-privilege role,
+# pg_stat_statements načtené pro profilování dotazů.
+
+name: esl-bench
+
+x-backend-image: &backend-image
+  image: esl-bench-backend:local
+
+x-backend-env: &backend-env
+  ENVIRONMENT: benchmark
+  # 8A-SCALE-1G: perf gate měří cenu PRŮCHODU pollu; rozložení průchodu do vln (POLL_SPREAD_SECONDS, plánovací politika)
+  # by do času přidalo čekání.
+  POLL_SPREAD_SECONDS: "0"
+  # 8A-2B-11: nápověda režimů prodejen se v měření načte jednou za proces (v provozu nejvýš 1 dotaz / 5 s / proces);
+  # čítače SQL tak nezávisí na délce běhu. Starší varianty proměnnou neznají.
+  STORE_MODE_CACHE_SECONDS: "3600"
+  # 8A-2B-11BP: pozorování gateway se zapisuje znovu, když je poslední starší než HEARTBEAT / 2 (v provozu 30 s) —
+  # na pomalém hostiteli tak druhý běh pollu (a dlouhý hot path) přidal 2 dotazy na „zestárlou“ gateway a čítač SQL
+  # závisel na rychlosti stroje. V měření je práh 1 hodina: gateway se zapíše při prvním kontaktu a pak už ne.
+  # BENCH_HEARTBEAT_SECONDS=60 vrací provozní hodnotu (jen pro reprodukci kolísání, scripts/perf/determinism.sh).
+  HW_HEALTH_HEARTBEAT_SECONDS: "${BENCH_HEARTBEAT_SECONDS:-7200}"
+  ESL_BENCH_STACK: esl-bench
+  DEBUG: "false"
+  LOG_LEVEL: ${BENCH_LOG_LEVEL:-INFO}
+  DATABASE_URL: postgresql+psycopg2://esl_bench:${BENCH_PG_PASSWORD:-bench-only-not-a-secret}@db-bench:5432/esl_bench
+  REDIS_URL: redis://:${BENCH_REDIS_PASSWORD:-bench-only-not-a-secret}@redis-bench:6379/0
+  CELERY_BROKER_URL: redis://:${BENCH_REDIS_PASSWORD:-bench-only-not-a-secret}@redis-bench:6379/0
+  CELERY_RESULT_BACKEND: redis://:${BENCH_REDIS_PASSWORD:-bench-only-not-a-secret}@redis-bench:6379/1
+  JWT_SECRET_KEY: bench-only-jwt-secret-not-for-production-use-000000
+  JWT_ALGORITHM: HS256
+  DEFAULT_TENANT_SLUG: bench-t0
+  CORS_ORIGINS: "[]"
+  ENABLE_API_DOCS: "false"
+  NOTIFY_EMAIL_ENABLED: "false"
+  PUBLIC_BASE_URL: http://backend:8000
+  # Benchmark přihlašuje jen pár uživatelů z jedné IP; limity na účet zůstávají výchozí.
+  LOGIN_RATE_LIMIT_IP_TOTAL_MAX: "5000"
+  REFRESH_RATE_LIMIT_IP_TOTAL_MAX: "5000"
+
+services:
+  backend:
+    build:
+      context: ./backend
+      target: bench          # 8A-2B-12B: prod + python-jose pro starší měřené varianty (viz backend/Dockerfile)
+    <<: *backend-image
+    environment:
+      <<: *backend-env
+      WEB_CONCURRENCY: ${BENCH_WEB_CONCURRENCY:-2}
+      # PERF-2B: bench frontend volá API napřímo (bez Caddy) — CORS jen pro tento bench origin.
+      CORS_ORIGINS: '["http://frontend:3000"]'
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "live"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      db-bench:
+        condition: service_healthy
+      redis-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  celery_worker:
+    <<: *backend-image
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/5): procesy fronty `celery` (minutové úlohy) se recyklují po 50 úlohách.
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "celery", "--concurrency=${BENCH_CELERY_CONCURRENCY:-2}", "--max-tasks-per-child=50"]
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    depends_on:
+      db-bench:
+        condition: service_healthy
+      redis-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  # 8A-SCALE-1F: stejná topologie jako produkce — vlastní worker dispatcheru (fronta dispatch) a odesílání (fronta
+  # hardware, pool vláken). Starší měřené varianty kódu tyto fronty nepoužívají (workery pak jen stojí).
+  celery_worker_dispatch:
+    <<: *backend-image
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "dispatch", "--concurrency=2", "--prefetch-multiplier=1", "--max-tasks-per-child=5000"]
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    depends_on:
+      db-bench:
+        condition: service_healthy
+      redis-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  celery_worker_hardware:
+    <<: *backend-image
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "hardware", "--pool=threads", "--concurrency=${BENCH_HARDWARE_THREADS:-32}", "--prefetch-multiplier=1"]
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "4"
+      DB_MAX_OVERFLOW: "4"
+    depends_on:
+      db-bench:
+        condition: service_healthy
+      redis-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  # PERF-2B: produkční build frontendu pro browserový benchmark (API napřímo na backend:8000).
+  frontend:
+    profiles: ["browser"]
+    build:
+      context: ./frontend
+      target: prod
+      args:
+        NEXT_PUBLIC_API_BASE_URL: http://backend:8000
+    image: esl-bench-frontend:local
+    networks: [bench]
+
+  # PERF-2B: Playwright benchmark /esl a /esl/assign (image z E2E runneru, skript z backend/perf/browser).
+  browser-bench:
+    profiles: ["browser"]
+    image: esl-e2e-playwright:local
+    command: ["node", "bench/esl_browser_bench.mjs"]
+    ipc: host
+    volumes:
+      - ./backend/perf/browser:/work/bench:ro
+      - ./perf-results:/results
+    networks: [bench]
+
+  # PERF-2A: stejná topologie jako produkce — dedikovaný polling worker (fronta polling).
+  celery_worker_polling:
+    <<: *backend-image
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "polling", "--concurrency=1", "--prefetch-multiplier=1"]
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "2"
+      DB_MAX_OVERFLOW: "2"
+    depends_on:
+      db-bench:
+        condition: service_healthy
+      redis-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  # PERF-2C: stejná topologie jako produkce — dedikovaný worker fronty updates.
+  celery_worker_updates:
+    <<: *backend-image
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "updates", "--concurrency=${BENCH_UPDATES_CONCURRENCY:-8}", "--prefetch-multiplier=1"]
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "1"
+      DB_MAX_OVERFLOW: "1"
+    depends_on:
+      db-bench:
+        condition: service_healthy
+      redis-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  migrate:
+    <<: *backend-image
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment:
+      <<: *backend-env
+    depends_on:
+      db-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  bench-runner:
+    # 8A-2B-11BP: umělé zpomalení měřicího procesu pro důkaz determinismu čítačů (scripts/perf/determinism.sh);
+    # 0 = bez omezení (běžné měření).
+    cpus: ${BENCH_RUNNER_CPUS:-0}
+    # Jednorázové příkazy (`run --rm`): seed, workloady, EXPLAIN. Profil zabrání startu přes `up`.
+    profiles: ["runner"]
+    <<: *backend-image
+    command: ["python", "-m", "perf.run", "--help"]
+    environment:
+      <<: *backend-env
+      BENCH_RESULTS_DIR: /results
+    volumes:
+      - ./backend/perf:/app/perf:ro
+      - ./perf-results:/results
+    depends_on:
+      db-bench:
+        condition: service_healthy
+      redis-bench:
+        condition: service_healthy
+    networks: [bench]
+
+  db-bench:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: esl_bench
+      POSTGRES_PASSWORD: ${BENCH_PG_PASSWORD:-bench-only-not-a-secret}
+      POSTGRES_DB: esl_bench
+    # Výchozí PostgreSQL konfigurace (= prod compose) + pg_stat_statements jen pro profilování.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=all"]
+    volumes:
+      - esl_bench_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U esl_bench -d esl_bench"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [bench]
+
+  redis-bench:
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${BENCH_REDIS_PASSWORD:-bench-only-not-a-secret}
+      REDISCLI_AUTH: ${BENCH_REDIS_PASSWORD:-bench-only-not-a-secret}
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
+    volumes:
+      - esl_bench_redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [bench]
+
+networks:
+  bench:
+    ipam:
+      config:
+        - subnet: 172.31.211.0/24
+
+volumes:
+  esl_bench_pgdata:
+  esl_bench_redisdata:

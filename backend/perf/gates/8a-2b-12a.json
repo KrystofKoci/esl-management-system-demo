@@ -1,0 +1,18 @@
+{
+  "ticket": "8A-2B-12A",
+  "declared_before_first_measurement": "2026-10-10",
+  "time_rule": "both_runs",
+  "note": "Varianty: H = 8A-2B-11P (7aa5749, kod pred touto zmenou), N = tento strom (8A-2B-12A). Kriteria podle sekce 11 ticketu: hot path, poll a tick dispatcheru BEZE ZMENY citacu SQL (zadna vysvetlena vyjimka) — overeni tokenu, MFA ani bezpecnostni udalosti nesmi pridat dotaz do hot path workeru; casy median parovych rozdilu <= +5 % podle pravidla konzistentni regrese (ADR 8A-2B-11P/1: regrese jen pri prekroceni limitu v OBOU bezich, kazdy >= 8 parovych kol). Vsechny varianty bezi ve stejnem image (nove zavislosti: fastapi 0.143, starlette 1.7, python-multipart 0.0.32, python-jose 3.5.0, pyotp 2.10.0). Mereni bezi se STORE_MODE_CACHE_SECONDS=3600 jako v 8A-2B-11P. Kriteria se po prvnim vysledku nemeni.",
+  "min_rounds": 8,
+  "reference": {"dir": "8a-2b-11p", "map": {"P": "P", "B": "B", "H": "N"}},
+  "counters": [
+    {"new": "N", "base": "H", "explained": {}}
+  ],
+  "times": [
+    {"metric": "hot path wall [worst]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 2B-11P median nejvys +5 %"},
+    {"metric": "hot path wall [shared]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 2B-11P median nejvys +5 %"},
+    {"metric": "poll run 1 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 2B-11P median nejvys +5 %"},
+    {"metric": "poll run 2 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 2B-11P median nejvys +5 %"},
+    {"metric": "dispatcher tick median", "new": "N", "base": "H", "max": 5.0, "why": "cas ticku nejvys +5 %"}
+  ]
+}

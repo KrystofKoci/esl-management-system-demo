@@ -1,0 +1,8 @@
+# E2E-2: VOLITELNÝ lokální debug přístup k E2E proxy — výhradně loopback, dedikovaný port.
+#   docker compose -p esl-e2e -f docker-compose.e2e.yml -f docker-compose.e2e.debug.yml --env-file .env.e2e up -d
+#   -> https://localhost:18443 (interní CA Caddy, prohlížeč varuje)
+# scripts/e2e.py ho používá jen s --debug-port. Standardní porty 3000/8000/5432/6379 se nikdy nepublikují.
+services:
+  proxy-e2e:
+    ports:
+      - "127.0.0.1:18443:443"

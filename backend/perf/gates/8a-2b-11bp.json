@@ -1,0 +1,23 @@
+{
+  "ticket": "8A-2B-11BP",
+  "declared_before_first_measurement": "2026-10-13",
+  "time_rule": "both_runs",
+  "note": "Varianty: H = 8A-2B-12B (e0000a9, AB_BASE_COMMIT), N = tento strom (8A-2B-11B + 11BP). Tvrdy gate se vztahuje jen na citace, u kterych harness prokazal determinismus (backend/perf/README.md, results/8a-2b-11bp/determinism/DETERMINISM.md): hot path sql / transactions / commits, poll run 1 a 2 sql, dispatcher sql/tick. Determinismus zajistuje: STORE_MODE_CACHE_SECONDS=3600 (napoveda procesu se nacte jednou) a nove HW_HEALTH_HEARTBEAT_SECONDS=7200 (pozorovani gateway se zapise pri prvnim kontaktu a pak uz ne; drive pribyly 2 dotazy na gateway, kdyz druhy beh pollu dorazil pozdeji nez 30 s po prvnim — pricina kolisani 6054/6058 v 8A-2B-11B). Kriteria: (1) s VYPNUTYMI zakonnymi nalezitostmi citace N = H presne a H = reference 12B presne; (2) se ZAPNUTYMI (scenar compliance, jen N) nejvys +1 SQL na zarizeni a rozdil = pocet cteni historie ceny; (3) casy: median parovych rozdilu N proti H <= +5 %, regrese jen pri prekroceni v OBOU bezich (ADR 8A-2B-11P/1), kazdy beh >= 8 parovych kol. Kriteria se po prvnim vysledku nemeni.",
+  "min_rounds": 8,
+  "reference": {"dir": "8a-2b-12b", "map": {"P": "P", "B": "B", "H": "N"}},
+  "counters": [
+    {"new": "N", "base": "H", "explained": {}}
+  ],
+  "scenario_counters": [
+    {"variant": "N", "scenario": "compliance", "base_scenario": "worst", "counter": "sql", "devices": 200,
+     "max_increase_per_device": 1, "equals_counter": "price_history_statements",
+     "why": "Se zapnutymi nalezitostmi nejvys +1 SQL na zarizeni; rozdil = pocet cteni historie ceny (jen zarizeni s akcni cenou)."}
+  ],
+  "times": [
+    {"metric": "hot path wall [worst]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 12B median nejvys +5 %"},
+    {"metric": "hot path wall [shared]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 12B median nejvys +5 %"},
+    {"metric": "poll run 1 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 12B median nejvys +5 %"},
+    {"metric": "poll run 2 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 12B median nejvys +5 %"},
+    {"metric": "dispatcher tick median", "new": "N", "base": "H", "max": 5.0, "why": "cas ticku nejvys +5 %"}
+  ]
+}

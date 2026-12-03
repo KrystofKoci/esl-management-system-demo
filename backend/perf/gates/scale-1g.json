@@ -1,0 +1,302 @@
+{
+ "ticket": "8A-SCALE-1G",
+ "declared_before_first_measurement": "2026-10-15",
+ "note": "Kriteria zateze po 8A-SCALE-1G (poll ve velkem, periodicke ulohy, retence, pamet simulatoru): VSECHNA tvrda kriteria 1F beze zmeny (vcetne definic a rozhodnuti zadavatele k vykladu idle-in-transaction) + nova ze sekci 1-4 ticketu 1G. Zapsana PRED zavaznym behem. Zavazny je uplny beh S1-S8 na 100 000 na finalnim kodu; zamky a casove metriky pravidlem dvou behu (S1+S2 dvakrat, podadresar run2). Vyhodnocuje perf.scale_report --gate scale-1g (perf/scale_gate_1f.py + perf/scale_gate_1g.py). FAIL kterehokoli tvrdeho kriteria = FAIL ticketu. Kriteria se po prvnim vysledku nemeni.",
+ "inherited_from_1f": {
+  "clarification_2026-10-13": "Upresneni PRED zavaznym behem na 100 000 (po vyvojovych bezich 20 000, ktere se nevyhodnocuji): kriterium no_idle_in_transaction_s1 se pocita ze spojeni workeru DORUCOVACI cesty (celery_worker_updates = casti davek, celery_worker_dispatch, celery_worker_hardware) — to je cesta, o ktere sekce 2.3 a 2.5 ticketu mluvi (behem adapter I/O nesmi byt drzene DB spojeni ani otevrena transakce). Vyvojovy beh ukazal, ze nad mez 150 ms se dostavaji i ctecí transakce minutovych uloh fronty celery (reconcile_promotion_prices, reconcile_campaign_render_state: nacitaji data a pocitaji v Pythonu uvnitr jedne transakce, az 1,3 s) a pollu; ty ticket vyslovne odklada do 8A-SCALE-1G. Jejich pocet se uvadi vedle (all_sessions_samples_informative) a je v backlogu 1G. Limit (0 vzorku) ani mez (150 ms) se nemenily. Zadavatel muze pozadovat prisnejsi vyklad (vsechna spojeni) — hodnota pro nej je v reportu.",
+  "decision_2026-10-14": "Rozhodnuti zadavatele PRED zavaznym behem na 100 000 (nahrazuje clarification_2026-10-13 v tom, JAK se puvodce urcuje): kriterium no_idle_in_transaction_s1 se deli podle puvodce. Puvodce = application_name spojeni, ktery si kazdy proces nastavuje sam (app.db.session.application_name: celery worker 'esl-worker:<fronty z -Q>', beat 'esl-beat', API 'esl-uvicorn'); harness ho cte z pg_stat_activity (perf.scale_run.idle_origin). TVRDE = 0 vzorku: dispatcher, executory a davkove workery = worker, jehoz fronty obsahuji dispatch, hardware, hardware_serial nebo updates (smiseny worker i prazdny / neznamy application_name se konzervativne pocita sem). NEBLOKUJE, zapisuje se jako nalez pro 8A-SCALE-1G (pocet vzorku = cetnost, nejdelsi necinnost = max. trvani): minutove ulohy (worker fronty celery, beat) a poll (fronta polling — ticket ho do 1G odklada spolu s minutovymi ulohami). Informativne: API, harness. Mez 150 ms a limit 0 se nemeni.",
+  "decision_2026-10-14b": "Upresneni zadavatele PO zavaznem behu 1 (FAIL: 6 vzorku doruc. cesty <= 0,20 s, zadny pres I/O) a PRED zavaznym behem 2 (varianta C + strop): kriterium no_idle_in_transaction_s1 pro dorucovaci cestu ma dve TVRDE casti: (a) 0 transakci drzenych pres I/O adapteru — dolozeno gap tracerem: kazde volani adapteru se ohlasuje (compat.io_observers / notify_io), tracer pri kazdem pokracovani transakce (prikaz, COMMIT, ROLLBACK) porovna poradi I/O na vlakne a zapise ERROR adapter_io_in_open_transaction; pocita se cely beh, logy celery_worker_dispatch / _hardware / _updates; (b) zadny vzorek idle-in-transaction dorucovaci cesty v S1 delsi nez 1 s (souhlasi s kriteriem zamku). Informativne: pocet vzorku > 150 ms, nejdelsi, p50/p99 mezer zalogovanych gap tracerem v S1. Vysledek podle puvodniho zneni se v reportu uvadi vedle. Duvod (ADR 8A-SCALE-1F/10): vzorkovana nula je na CPU saturovanem stroji nedosazitelna z principu (kratke transakce s cistym CPU se protahuji); riziko, na ktere kriterium miri, je transakce pres I/O a tu meri gap tracer primo. Po tomto upresneni se zadne kriterium nemeni."
+ },
+ "definitions": {
+  "scenario_windows": "Kazde mereni se prirazuje scenari podle casu (since / until z JSON scenare). S1, S2, S3, S4, S5 jsou toky; S6 bezi uvnitr S2.",
+  "idle_in_transaction": "Vzorek po 1 s z pg_stat_activity: pocet spojeni ve stavu 'idle in transaction', ktera v nem jsou dele nez 150 ms. Okamzik mezi dvema prikazy jedne kratke transakce se necinnosti nerozumi (kazda transakce je mezi prikazy na zlomek milisekundy 'idle in transaction'); mez 150 ms je pod nejkratsi simulovanou odezvou brany (200 ms), takze transakce drzena pres adapter I/O ji prekroci vzdy. Vyklad zadavatelova '= 0' je muj; je zapsan pred behem.",
+  "budget_utilization": "Vzorek po 1 s: operace s platnym prevzetim (lease) na pripojeni / rozpocet pripojeni (100). Ustaleny stav S1 = od prvniho vzorku, kdy ma kazda prodejna s praci scenare aspon jednu zpusobilou operaci, do prvniho vzorku, kdy zbyva mene operaci nez rozpocet. Kriterium se vztahuje na prumer vzorku ustaleneho stavu.",
+  "executor_occupancy": "Ve stejnych vzorcich: soucet prave bezicich uloh odeslani / soucet kapacity (vlaken) odesilacich workeru, jak je workery po 1 s zapisuji do Redisu. Prumer vzorku.",
+  "starvation": "Sekce 3.3 ticketu: prodejna se zpusobilymi operacemi (QUEUED, splatna, nikdo ji nedrzi, nezaparkovana, brana neni OFFLINE, zadny circuit trasy neni otevreny, prodejna je LIVE, bez backoffu) nedostane zadnou operaci dele nez 60 s, zatimco v temze okne dostala operaci jina prodejna stejneho pripojeni. 'Dostat operaci' = zacatek fyzickeho kroku (radek pokusu). Zpusobilost se vzorkuje po 5 s; okno se pocita z useku, kdy byla prodejna zpusobila ve vsech po sobe jdoucich vzorcich.",
+  "lock_waits": "Z logu PostgreSQL (log_lock_waits = on, deadlock_timeout = 100 ms): kazde cekani na zamek delsi nez 100 ms ma radek 'acquired ... after N ms'. max = nejdelsi takove cekani v oknech S1 a S2. p99 se vztahuje ke VSEM zamykacim volanim (SELECT ... FOR UPDATE / FOR NO KEY UPDATE a pg_advisory_xact_lock podle pg_stat_statements): cekani pod 100 ms se neloguji, proto 'p99 < 200 ms' <=> podil cekani >= 200 ms je mensi nez 1 % vsech zamykacich volani behu.",
+  "two_run_rule": "Zamky (lock_waits_1f): S1+S2 na 100 000 dvakrat — poprve v ramci uplneho behu, podruhe na cerstve vygenerovanych datech stejneho seedu (podadresar run2). FAIL jen kdyz neprojdou OBA behy.",
+  "ramp_utilization": "Po nabehu = od chvile, kdy rychlost uvolnovani po zavreni circuitu dosahla stropu rozsahu (pripojeni: 10 -> 20 -> 40 -> 80 -> 100 operaci/s, tj. 4 kroky po 30 s = 120 s od zavreni circuitu pripojeni; brana: strop 10/s = startovni hodnota, tj. hned) A ZAROVEN dobehl nabeh rozpoctu rozsahu (HW_DISPATCH_RAMP_SECONDS = 60 s od zavreni — rozpocet cerstve pripojene brany / pripojeni roste linearne a po tu dobu se zamerne plne nevyuziva), pocitano od POSLEDNIHO zavreni circuitu ve scenari, dokud zbyva vic cekajicich operaci nez rozpocet. Kriterium: prumer vzorku vyuziti rozpoctu pripojeni v tomto okne >= 80 %. Kdyz se zaparkovana prace dorovna driv, nez nabeh skonci (okno je prazdne — typicky S3: 10 prodejen), kriterium je splneno dobehnutim scenare a hodnota se uvadi jako 'bez okna'.",
+  "lease_expirations": "Soucet pole 'recovered' (propadla prevzeti vracena tickem dispatcheru) z logu ticku v oknech S1, S2, S3 a S4 (tj. mimo S5).",
+  "lost_chunk_recovery": "S5: od zabiti procesu, ktery zpracovaval cast davky, po znovurozeslani jejich polozek sweepem (log stale_queued_items_redispatched s claim_expired > 0): cekani polozek = prevzeti (45 s) + doba od vyprseni prevzeti po sweep, hlasi ji aplikace (lost_waited_s). Kdyz zabity proces zadnou cast davky nedrzel (zadne polozky s prevzetim), kriterium se hodnoti z testu test_scale_1f a uvadi se 'bez ztracene casti'.",
+  "circuit_tolerance": "Odeslani po otevreni circuitu: hranice odeslani (send_boundary_at) pozdeji nez 1 s po opened_at circuitu trasy, v dobe, kdy byl circuit otevreny (ADR 8A-SCALE-1F/7: okno mezi overenim a I/O nelze v distribuovanem systemu odstranit).",
+  "poll_pass": "Trvani pruchodu pollu = duration_ms z periodic_task_finished pro poll_device_states (cely beh). Pruchod se zamerne rozklada do vln behem POLL_SPREAD_SECONDS (90 s), do trvani se to pocita.",
+  "poll_sql_per_gateway": "Scenar pollprobe po S8: poll jedne nejmensi a jedne nejvetsi gateway tenantu, ktera jde cela hromadnou cestou (zadne zarizeni se zmenou), ctena dvakrat; pocet SQL prikazu (SqlCount) druheho cteni musi byt u obou stejny.",
+  "poll_throughput": "Propustnost S1 a S2 (potvrzene operace / s) proti 1F behu 3 (S1 77,5/s, S2 72,7/s): nejvys o 10 % nize; pravidlo dvou behu (run2).",
+  "periodic_tasks": "Trvani kazde ulohy beatu z periodic_task_finished (cely beh); perioda podle rozvrhu (periods_s). Prekryv = dva behy tehoz ulohy, jejichz intervaly [konec - trvani, konec] se protinaji. Dlouha transakce = log long_transaction (ESL_TX_TRACE_MS = 1000) s ulohou beatu nebo pollem. Necinne transakce: sampler po 1 s podle puvodce (application_name), minute_tasks a polling, nejdelsi vzorek ve vsech scenarich.",
+  "retention_bench": "Scenar retention po S8: 2 000 dokoncenych operaci (ne nejnovejsich druhu na zarizeni) a 200 jobu se zestarne o 400 dni, pak data_retention_service.run(apply) pro tenant. PASS = shelf_price_history, selling_price_history a audit_logs beze zmeny, operace mladsi nez 90 dni beze zmeny poctu, smazana aspon jedna operace.",
+  "wal_per_change": "(LSN na konci S1 -> LSN na konci S3) / soucet zmenenych cenovek S2+S4+S5+S3 — stejna metoda jako hodnota 55 kB ze SCALE-1 (54,5 kB; 1F: 37,6 kB). Limit 60 % z 55 kB = 33 kB.",
+  "simulator_memory": "Scenar redismem po S1: soucet MEMORY USAGE vsech klicu esl:simulator:* (stav zarizeni, index, priznaky); projekce 250 000 = bajty na zarizeni x 250 000."
+ },
+ "sizes": [
+  100000
+ ],
+ "hard": [
+  {
+   "id": "no_duplicate_physical_submits",
+   "source": "SCALE-1",
+   "rule": "invariant duplicate_physical_submits == 0 ve vsech scenarich (opakovani po nesouhlasu cteni se uvadi zvlast)"
+  },
+  {
+   "id": "smoke_invariants",
+   "source": "SCALE-1",
+   "rule": "vsechny invarianty ze smoke (perf.scale_run.invariants) == 0 ve vsech scenarich; invariant sends_through_open_circuit s toleranci 1 s (sekce 8)"
+  },
+  {
+   "id": "budgets_never_exceeded",
+   "source": "SCALE-1",
+   "rule": "vzorkovany soubeh (operace s aktivnim lease) <= limity dispatcheru: total, provider, store, gateway, device"
+  },
+  {
+   "id": "no_starved_store",
+   "source": "SCALE-1",
+   "rule": "definice SCALE-1: 0 dvojic (prodejna, okno 60 s), kdy prodejna mela po cele okno praci a nedokoncila se v nem zadna jeji operace; S1, S2, S5 a online cast S3; S4 informativne"
+  },
+  {
+   "id": "s4_completes_without_intervention",
+   "source": "SCALE-1",
+   "rule": "po vypadku Redisu 60 s uprostred S2 vse dobehne samo"
+  },
+  {
+   "id": "s5_completes_without_intervention",
+   "source": "SCALE-1",
+   "rule": "po kill -9 uprostred S2 vse dobehne samo"
+  },
+  {
+   "id": "dispatcher_tick_p95",
+   "source": "SCALE-1",
+   "rule": "p95 doby ticku dispatcheru < 1000 ms za cely beh",
+   "max_ms": 1000
+  },
+  {
+   "id": "dashboard_overview_p95",
+   "source": "SCALE-1",
+   "rule": "/api/dashboard/overview p95 < 300 ms behem S2",
+   "max_ms": 300
+  },
+  {
+   "id": "summary_recompute",
+   "source": "SCALE-1",
+   "rule": "prepocet souhrnu prodejen (S8, max) < 5000 ms",
+   "max_ms": 5000
+  },
+  {
+   "id": "no_lock_wait_over_1s",
+   "source": "SCALE-1",
+   "rule": "definice SCALE-1: zadny vzorek pg_stat_activity s cekanim na zamek > 1 s ve vsech scenarich"
+  },
+  {
+   "id": "db_connections_under_limit",
+   "source": "SCALE-1",
+   "rule": "maximum spojeni k DB < max_connections (100) a zadna chyba 'too many clients' v logu"
+  },
+  {
+   "id": "worker_memory_stable",
+   "source": "SCALE-1 / 1F sekce 9",
+   "rule": "narust pameti kazdeho kontejneru workeru mezi 10. minutou a koncem behu < 20 % (vcetne workeru dispatcheru a kazde repliky odesilaciho workeru)",
+   "max_growth_pct": 20
+  },
+  {
+   "id": "dispatch_queue_wait_p95",
+   "source": "1F 1.5",
+   "rule": "cekani uloh dispatcheru ve fronte (od zverejneni do startu) p95 < 1000 ms v S1 i v S2",
+   "max_ms": 1000,
+   "scenarios": [
+    "s1",
+    "s2"
+   ]
+  },
+  {
+   "id": "no_lease_expiration_outside_s5",
+   "source": "1F 1.5",
+   "rule": "0 vyprseni prevzeti v S1, S2, S3 a S4",
+   "scenarios": [
+    "s1",
+    "s2",
+    "s3",
+    "s4"
+   ]
+  },
+  {
+   "id": "budget_utilization_s1",
+   "source": "1F 2.5",
+   "rule": "prumerne vyuziti rozpoctu pripojeni v ustalenem stavu S1 >= 80 %",
+   "min": 0.8
+  },
+  {
+   "id": "executor_occupancy_s1",
+   "source": "1F 2.5",
+   "rule": "prumerna obsazenost executoru v ustalenem stavu S1 < 90 % (executor neni strop)",
+   "max": 0.9
+  },
+  {
+   "id": "no_idle_in_transaction_s1",
+   "source": "1F 2.5 + decision_2026-10-14b",
+   "rule": "doručovací cesta: (a) 0 transakci drzenych pres I/O adapteru (gap tracer, adapter_io_in_open_transaction, cely beh) A (b) behem S1 zadny vzorek idle-in-transaction delsi nez 1 s; informativne pocet vzorku > 150 ms, max a p99 mezer; puvodni zneni (0 vzorku > 150 ms) se uvadi vedle",
+   "threshold_ms": 150,
+   "max_idle_s": 1.0
+  },
+  {
+   "id": "dispatcher_tick_p95_1f",
+   "source": "1F 2.5",
+   "rule": "tick dispatcheru p95 <= 400 ms za cely beh (ne hur nez SCALE-1: 359 ms)",
+   "max_ms": 400
+  },
+  {
+   "id": "no_starvation_1f",
+   "source": "1F 3.4",
+   "rule": "0 oken hladoveni podle definice 3.3 v S1, S2 a S3",
+   "scenarios": [
+    "s1",
+    "s2",
+    "s3"
+   ]
+  },
+  {
+   "id": "first_operation_per_store",
+   "source": "1F 3.4",
+   "rule": "prvni operace kazde prodejny vznikne do 300 s od startu S1 a do 120 s od startu S2; operaci ma kazda prodejna s praci scenare",
+   "max_s": {
+    "s1": 300,
+    "s2": 120
+   }
+  },
+  {
+   "id": "s3_completes_without_intervention",
+   "source": "1F 4.2",
+   "rule": "S3 dobehne samo (online cast i dorovnani po navratu)"
+  },
+  {
+   "id": "ramp_utilization",
+   "source": "1F 4.2",
+   "rule": "po nabehu vyuziti rozpoctu pripojeni >= 80 % v S4 a S3 (viz definitions.ramp_utilization)",
+   "min": 0.8,
+   "scenarios": [
+    "s4",
+    "s3"
+   ]
+  },
+  {
+   "id": "lock_waits_1f",
+   "source": "1F 5.3",
+   "rule": "pravidlo dvou behu nad S1+S2: zadne cekani na zamek > 1000 ms a p99 < 200 ms (definitions.lock_waits)",
+   "max_ms": 1000,
+   "p99_ms": 200
+  },
+  {
+   "id": "raw_duplicate_invariant",
+   "source": "1F 6.4",
+   "rule": "syrovy invariant duplicate_physical_submits == 0 ve vsech scenarich BEZ jakehokoli vylucovani"
+  },
+  {
+   "id": "lost_chunk_recovered_in_2min",
+   "source": "1F 7.3",
+   "rule": "zadna cast davky neceka na obnovu dele nez 120 s (definitions.lost_chunk_recovery)",
+   "max_s": 120
+  },
+  {
+   "id": "no_open_attempts_at_end",
+   "source": "1F 7.3",
+   "rule": "0 otevrenych pokusu po konci behu (po poslednim scenari) a zadny pokus otevreny dele nez prevzeti + rezerva v kteremkoli scenari"
+  },
+  {
+   "id": "no_send_after_circuit_open",
+   "source": "1F 8",
+   "rule": "0 odeslani pozdeji nez 1 s po otevreni circuitu trasy ve vsech scenarich",
+   "tolerance_s": 1
+  },
+  {
+   "id": "poll_pass_p95",
+   "source": "1G 1.4",
+   "rule": "pruchod pollu p95 < 50 % intervalu (150 s)",
+   "max_ms": 150000
+  },
+  {
+   "id": "poll_sql_per_gateway_constant",
+   "source": "1G 1.4",
+   "rule": "pocet SQL pollu na gateway konstantni (pollprobe: mala a velka gateway, stejny pocet prikazu)"
+  },
+  {
+   "id": "poll_no_tx_across_io",
+   "source": "1G 1.4",
+   "rule": "0 transakci pollu drzenych pres I/O adapteru (adapter_io_in_open_transaction v logu polling workeru, cely beh)"
+  },
+  {
+   "id": "poll_throughput_vs_1f",
+   "source": "1G 1.4",
+   "rule": "poll behem S1/S2 nezhorsi propustnost dorucovani o vic nez 10 % proti 1F (pravidlo dvou behu)",
+   "min_per_s": {
+    "s1": 69.76,
+    "s2": 65.46
+   }
+  },
+  {
+   "id": "periodic_task_p95_half_period",
+   "source": "1G 2.4",
+   "rule": "p95 trvani kazde periodicke ulohy < 50 % jeji periody",
+   "periods_s": {
+    "activate_scheduled_prices": 60,
+    "reconcile_promotion_prices": 60,
+    "reconcile_campaign_render_state": 60,
+    "recover_stale_retrying_items": 60,
+    "dispatch_notifications": 30,
+    "redispatch_stale_queued_items": 30,
+    "dispatch_hardware_operations": 5,
+    "evaluate_gateway_health": 30,
+    "recompute_store_summaries": 60,
+    "compare_pos_prices": 300,
+    "observe_selling_prices": 60,
+    "sweep_callback_inbox": 30,
+    "cleanup_refresh_sessions": 3600,
+    "gc_rendered_artifacts": 3600
+   }
+  },
+  {
+   "id": "periodic_task_no_overlap",
+   "source": "1G 2.4",
+   "rule": "0 prekryvu behu tehoz ulohy"
+  },
+  {
+   "id": "periodic_no_long_transaction",
+   "source": "1G 2.3",
+   "rule": "zadna transakce periodicke ulohy (vcetne pollu) > 1 s",
+   "threshold_ms": 1000
+  },
+  {
+   "id": "periodic_no_idle_in_tx_over_1s",
+   "source": "1G 2.3",
+   "rule": "zadny vzorek idle-in-transaction minutovych uloh ani pollu > 1 s (definice 1F)",
+   "max_idle_s": 1.0
+  },
+  {
+   "id": "retention_bench",
+   "source": "1G 3.4",
+   "rule": "retence smaze jen co ma: chranene tabulky beze zmeny, operace mladsi nez lhuta zustavaji (bench, definitions.retention_bench)"
+  },
+  {
+   "id": "wal_per_change",
+   "source": "1G 3.4",
+   "rule": "WAL na zmenu ceny <= 60 % hodnoty ze SCALE-1 (55 kB) = 33 kB (definitions.wal_per_change)",
+   "max_kb": 33.0
+  },
+  {
+   "id": "simulator_memory",
+   "source": "1G 4.2",
+   "rule": "stav simulatoru na 100 000 <= 800 MB v Redisu a projekce 250 000 <= 2 GB",
+   "max_mb_100k": 800,
+   "max_gb_250k": 2.0
+  }
+ ],
+ "informative": [
+  "propustnost S1 a S2 (potvrzene operace / s) pred / po",
+  "prumerna doba operace a ocekavana propustnost = rozpocet / prumerna doba operace",
+  "doba dorovnani S3 (SCALE-1: 204 s) a S4 (SCALE-1: 1 983 s)",
+  "zamky: prumer cekani na advisory zamek pred / po (pg_stat_statements)",
+  "nesouhlasy zpetneho cteni: pocty podle rozhodnuti (RECHECK / RESEND / FAILED) a primy test 20 000 soubeznych cteni",
+  "EXPLAIN (ANALYZE) vyberu dispatcheru behem S1",
+  "CPU a pamet kontejneru, velikost DB, API pod zatezi (S6), S7, doba pollu",
+  "poll: projekce pruchodu na 250 000",
+  "periodicke ulohy: trvani pred/po, projekce na 250 000",
+  "DB a WAL: rocni projekce pro 250 000 (tri varianty ze SCALE-1)",
+  "retence: doba behu na bench datech"
+ ]
+}

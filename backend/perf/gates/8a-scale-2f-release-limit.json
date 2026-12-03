@@ -1,0 +1,63 @@
+{
+ "ticket": "8A-SCALE-2F-RELEASE-LIMIT",
+ "declared_before_first_measurement": "2026-10-26",
+ "time_rule": "both_runs",
+ "note": "Perf gate opravy LIMIT v davkovych UPDATE dispatcheru (_PARK, _RELEASE: id IN (poddotaz s LIMIT ... FOR UPDATE SKIP LOCKED) -> id = ANY(ARRAY(poddotaz)), ADR 8A-SCALE-2F/20). Varianty H = kod pred zmenou (a0cb445), N = tento strom. Stejna metodika a casove limity jako 8A-SCALE-2F (sekce 6.2). Kriteria: (1) VSECHNY citace N = H PRESNE (hot path worst i shared, poll, dispatcher sql/tick): oprava meni jen tvar dvou UPDATE, ne pocet prikazu, transakci ani commitu; (2) casy: median parovych rozdilu N proti H <= +5 %, regrese jen pri prekroceni v OBOU bezich, kazdy beh >= 8 parovych kol. Kriteria se po prvnim vysledku nemeni.",
+ "min_rounds": 8,
+ "counters": [
+  {
+   "new": "N",
+   "base": "H",
+   "explained": {}
+  }
+ ],
+ "times": [
+  {
+   "metric": "hot path wall [worst]",
+   "new": "N",
+   "base": "H",
+   "max": 5,
+   "why": "hot path proti kodu pred zmenou median nejvys +5 %"
+  },
+  {
+   "metric": "hot path wall [shared]",
+   "new": "N",
+   "base": "H",
+   "max": 5,
+   "why": "hot path proti kodu pred zmenou median nejvys +5 %"
+  },
+  {
+   "metric": "poll run 1 wall",
+   "new": "N",
+   "base": "H",
+   "max": 5,
+   "why": "poll proti kodu pred zmenou median nejvys +5 %"
+  },
+  {
+   "metric": "poll run 2 wall",
+   "new": "N",
+   "base": "H",
+   "max": 5,
+   "why": "poll proti kodu pred zmenou median nejvys +5 %"
+  },
+  {
+   "metric": "dispatcher tick median",
+   "new": "N",
+   "base": "H",
+   "max": 5,
+   "why": "cas ticku nejvys +5 % (parkovani a uvolneni po zavreni circuitu jsou v ticku)"
+  }
+ ],
+ "scenario_counters": [
+  {
+   "variant": "N",
+   "scenario": "compliance",
+   "base_scenario": "worst",
+   "counter": "sql",
+   "devices": 200,
+   "max_increase_per_device": 1,
+   "equals_counter": "price_history_statements",
+   "why": "Beze zmeny proti 8A-SCALE-2F: se zapnutymi nalezitostmi nejvys +1 SQL na zarizeni; rozdil = pocet cteni historie ceny."
+  }
+ ]
+}

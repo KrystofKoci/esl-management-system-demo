@@ -1,0 +1,260 @@
+# E2E-2: IZOLOVANÝ E2E stack pro Playwright — NIKDY nesdílí nic s dev ani production.
+#
+#   python scripts/e2e.py            (Windows CMD: python scripts\e2e.py)
+#
+# Spouštět VÝHRADNĚ přes scripts/e2e.py (generuje .env.e2e, hlídá project name,
+# vždy končí `down -v`). Ruční použití jen s:  -p esl-e2e -f docker-compose.e2e.yml --env-file .env.e2e
+#
+# Izolace:
+# - vlastní project name `esl-e2e`, vlastní síť/subnet, vlastní image tagy (esl-e2e-*),
+# - ŽÁDNÉ named volumes: PostgreSQL data na tmpfs, Redis bez persistence (save "" / appendonly no),
+#   Caddy data na tmpfs, beat schedule v /tmp kontejneru -> `down -v` smaže jen tento stack,
+# - ŽÁDNÉ host porty (standardní 3000/8000/5432/6379 nikdy). Debug přístup jen přes
+#   docker-compose.e2e.debug.yml -> 127.0.0.1:18443,
+# - ENVIRONMENT=e2e (simulator router ano, production guard ne), E2E_FAST_SCHEDULE=true,
+#   NOTIFY_EMAIL_ENABLED=false (žádné SMTP).
+
+name: esl-e2e
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-backend-image: &backend-image
+  image: esl-e2e-backend:local
+
+x-backend-env: &backend-env
+  ENVIRONMENT: e2e
+  ESL_E2E_STACK: esl-e2e
+  DEBUG: "false"
+  LOG_LEVEL: INFO
+  DATABASE_URL: postgresql+psycopg2://esl_e2e:${POSTGRES_PASSWORD:?}@db-e2e:5432/esl_e2e
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis-e2e:6379/0
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?}@redis-e2e:6379/0
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?}@redis-e2e:6379/1
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+  JWT_ALGORITHM: HS256
+  DEFAULT_TENANT_SLUG: e2e-a
+  CORS_ORIGINS: "[]"
+  ENABLE_API_DOCS: "false"
+  E2E_FAST_SCHEDULE: "true"
+  NOTIFY_EMAIL_ENABLED: "false"
+  PUBLIC_BASE_URL: https://proxy-e2e
+  # SEC-PROD-2: Playwright runner se přihlašuje (API storageState + fixtures) desítkykrát z JEDNÉ IP
+  # během pár minut — IP limity se pro E2E zvedají. Limit na účet (5 chybných pokusů) zůstává produkční.
+  LOGIN_RATE_LIMIT_IP_TOTAL_MAX: "2000"
+  LOGIN_RATE_LIMIT_IP_FAILED_MAX: "200"
+  REFRESH_RATE_LIMIT_IP_TOTAL_MAX: "2000"
+  # SEC-PROD-2: CSV sandbox pro runtime smoke (<dir>/<tenant_id>/soubor.csv uvnitř kontejneru).
+  INTEGRATION_CSV_BASE_DIR: /tmp/e2e-imports
+
+x-backend-depends: &backend-depends
+  db-e2e:
+    condition: service_healthy
+  redis-e2e:
+    condition: service_healthy
+  e2e-seed:
+    condition: service_completed_successfully
+
+services:
+  proxy-e2e:
+    image: caddy:2.8-alpine
+    environment:
+      # Stejný Caddyfile jako production (DEPLOY-2), jen interní TLS a E2E hostname.
+      ESL_SITE_ADDRESS: "proxy-e2e, localhost"
+      ESL_TLS: internal
+      ESL_HSTS: max-age=0
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    tmpfs:
+      - /data
+      - /config
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://localhost/api/health"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    networks:
+      e2e:
+        ipv4_address: 172.31.199.10
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      target: prod
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ""
+    image: esl-e2e-frontend:local
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    networks: [e2e]
+
+  backend:
+    build:
+      context: ./backend
+      target: prod
+    <<: [*backend-image, *hardening]
+    environment:
+      <<: *backend-env
+      FORWARDED_ALLOW_IPS: 172.31.199.10
+      WEB_CONCURRENCY: "2"
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "live"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    depends_on: *backend-depends
+    networks: [e2e]
+
+  celery_worker:
+    <<: [*backend-image, *hardening]
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/5): procesy fronty `celery` (minutové úlohy) se recyklují po 50 úlohách.
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "celery,polling,updates,hardware_serial", "--concurrency=2", "--max-tasks-per-child=50"]
+    environment:
+      <<: *backend-env
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 5s
+      timeout: 15s
+      retries: 30
+    depends_on: *backend-depends
+    networks: [e2e]
+
+  # 8A-SCALE-1F: vlastní worker dispatcheru (fronta dispatch) a odesílání (fronta hardware, pool vláken) — jako produkce.
+  celery_worker_dispatch:
+    <<: [*backend-image, *hardening]
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "dispatch", "--concurrency=2", "--prefetch-multiplier=1"]
+    environment:
+      <<: *backend-env
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 5s
+      timeout: 15s
+      retries: 30
+    depends_on: *backend-depends
+    networks: [e2e]
+
+  celery_worker_hardware:
+    <<: [*backend-image, *hardening]
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "hardware", "--pool=threads", "--concurrency=16", "--prefetch-multiplier=1"]
+    environment:
+      <<: *backend-env
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 5s
+      timeout: 15s
+      retries: 30
+    depends_on: *backend-depends
+    networks: [e2e]
+
+  celery_beat:
+    <<: [*backend-image, *hardening]
+    # Schedule soubor v /tmp kontejneru (žádný volume) -> čistý stav s každým stackem.
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    environment:
+      <<: *backend-env
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "beat"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+    depends_on: *backend-depends
+    networks: [e2e]
+
+  migrate:
+    <<: [*backend-image, *hardening]
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment:
+      <<: *backend-env
+    depends_on:
+      db-e2e:
+        condition: service_healthy
+    networks: [e2e]
+
+  e2e-seed:
+    <<: [*backend-image, *hardening]
+    # app/e2e/seed.py — vlastní fail-closed guard (ENVIRONMENT, marker, DB/Redis host+jméno, Alembic head).
+    command: ["python", "-m", "app.e2e.seed"]
+    restart: "no"
+    environment:
+      <<: *backend-env
+      E2E_USER_PASSWORD: ${E2E_USER_PASSWORD:?}
+      E2E_MFA_SECRET: ${E2E_MFA_SECRET:?}        # 8A-2B-12A: TOTP tajemství správců (jen tento běh)
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis-e2e:
+        condition: service_healthy
+    networks: [e2e]
+
+  db-e2e:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: esl_e2e
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: esl_e2e
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U esl_e2e -d esl_e2e"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [e2e]
+
+  redis-e2e:
+    image: redis:7-alpine
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --save "" --appendonly no
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks: [e2e]
+
+  playwright:
+    # Spouští jen scripts/e2e.py (`run --rm`), profil zabrání startu přes `up`.
+    profiles: ["runner"]
+    build:
+      context: ./frontend
+      dockerfile: e2e/Dockerfile
+    image: esl-e2e-playwright:local
+    environment:
+      ESL_E2E_STACK: esl-e2e
+      E2E_USER_PASSWORD: ${E2E_USER_PASSWORD:?}
+      E2E_MFA_SECRET: ${E2E_MFA_SECRET:?}        # 8A-2B-12A: TOTP tajemství správců (jen tento běh)
+      CI: ${CI:-}
+    volumes:
+      # Jen výstupní artefakty (report, trace, screenshot, video). Auth storageState zůstává v kontejneru.
+      - ./e2e-artifacts:/artifacts
+    ipc: host
+    depends_on:
+      proxy-e2e:
+        condition: service_healthy
+    networks: [e2e]
+
+networks:
+  e2e:
+    ipam:
+      config:
+        - subnet: 172.31.199.0/24
+          # Dynamické IP mimo statickou IP proxy (172.31.199.10) — viz docker-compose.prod.yml.
+          ip_range: 172.31.199.128/25

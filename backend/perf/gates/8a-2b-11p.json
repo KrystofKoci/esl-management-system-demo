@@ -1,0 +1,24 @@
+{
+  "ticket": "8A-2B-11P",
+  "declared_before_first_measurement": "2026-10-10",
+  "time_rule": "both_runs",
+  "note": "Varianty: H = 8A-2B-9B (6ab548e), N = tento strom (8A-2B-11 + 11P). Pravidlo konzistentni regrese (ADR 8A-2B-11P/1, backend/perf/README.md): vzdy DVA behy po >= 8 parovych kolech; citace SQL jsou tvrdy gate v kazdem behu; casova metrika je regrese jen kdyz prekroci limit v OBOU bezich (perf.two_run_verdict). Limity a vysvetlene zmeny citacu jsou stejne jako v 8A-2B-11. Mereni bezi se STORE_MODE_CACHE_SECONDS=3600 (docker-compose.bench.yml). Pravidlo ani limity se po prvnim vysledku nemeni.",
+  "min_rounds": 8,
+  "reference": {"dir": "8a-2b-11", "map": {"P": "P", "B": "B", "H": "H"}},
+  "counters": [
+    {"new": "N", "base": "H", "explained": {
+      "dispatcher sql/tick": {"max_increase": 1, "reason": "Jeden mnozinovy dotaz na prodejny mimo LIVE za tick (8A-2B-11)."},
+      "poll run 1 sql": {"max_increase": 1, "reason": "Jeden dotaz na prodejny mimo LIVE za cely beh pollu (8A-2B-11)."},
+      "poll run 2 sql": {"max_increase": 1, "reason": "Stejne jako poll run 1."},
+      "hot path sql [worst]": {"max_increase": 1, "reason": "Napoveda rezimu prodejen: nejvys jedno nacteni za proces a TTL, ne na zarizeni (8A-2B-11)."},
+      "hot path sql [shared]": {"max_increase": 1, "reason": "Stejne jako worst."}
+    }}
+  ],
+  "times": [
+    {"metric": "hot path wall [worst]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 2B-9B median nejvys +5 %"},
+    {"metric": "hot path wall [shared]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 2B-9B median nejvys +5 %"},
+    {"metric": "poll run 1 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 2B-9B median nejvys +5 %"},
+    {"metric": "poll run 2 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 2B-9B median nejvys +5 %"},
+    {"metric": "dispatcher tick median", "new": "N", "base": "H", "max": 5.0, "why": "cas ticku nejvys +5 %"}
+  ]
+}

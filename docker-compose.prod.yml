@@ -1,0 +1,474 @@
+# DEPLOY-2: PRODUCTION stack — samostatný soubor, NENÍ override docker-compose.yml (dev).
+#
+#   docker compose -f docker-compose.prod.yml --env-file .env.production <příkaz>
+#
+# Postup nasazení / rollback: deploy/README.md
+#
+# - Jediný publikovaný vstup: reverse proxy (Caddy, 80/443). db, redis, backend,
+#   frontend, worker ani beat NEMAJÍ host porty.
+# - Backend, celery_worker, celery_beat a migrate používají STEJNÝ immutable image
+#   esl-backend:${ESL_IMAGE_TAG} (build jen jednou, ve službě backend).
+# - Žádné secrets natvrdo — vše z --env-file (.env.production, mimo git i image).
+
+name: esl-prod
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+
+x-backend-image: &backend-image
+  image: ${ESL_IMAGE_PREFIX:-}esl-backend:${ESL_IMAGE_TAG:?ESL_IMAGE_TAG musí být nastaven (immutable tag, např. git SHA)}
+
+x-backend-env: &backend-env
+  ENVIRONMENT: production
+  DEBUG: "false"
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  # SEC-PROD-4: runtime (API/worker/beat) = omezená aplikační role (NOSUPERUSER, jen DML, audit append-only).
+  # Owner/migrační účet (POSTGRES_USER) dostává jen migrate job a backup. Startup guard odmítne start
+  # pod rolí se SUPERUSER/CREATEDB/CREATEROLE/BYPASSRLS/REPLICATION.
+  DATABASE_URL: postgresql+psycopg2://${ESL_DB_APP_USER:?ESL_DB_APP_USER musí být nastaven (SEC-PROD-4)}:${ESL_DB_APP_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+  # SEC-PROD-4: AES-256-GCM klíč integration secrets (base64 32 B). Povinný — guard jinak odmítne start.
+  INTEGRATION_ENCRYPTION_KEY: ${INTEGRATION_ENCRYPTION_KEY:?INTEGRATION_ENCRYPTION_KEY musí být nastaven (SEC-PROD-4)}
+  INTEGRATION_ENCRYPTION_KEY_ID: ${INTEGRATION_ENCRYPTION_KEY_ID:-k1}
+  INTEGRATION_ENCRYPTION_OLD_KEYS: ${INTEGRATION_ENCRYPTION_OLD_KEYS:-}
+  REFRESH_SESSION_RETENTION_DAYS: ${REFRESH_SESSION_RETENTION_DAYS:-30}
+  REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+  CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+  CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?}@redis:6379/1
+  JWT_SECRET_KEY: ${JWT_SECRET_KEY:?}
+  JWT_ALGORITHM: HS256
+  ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
+  REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-14}
+  DEFAULT_TENANT_SLUG: ${DEFAULT_TENANT_SLUG:?}
+  MAX_AUTO_PRICE_CHANGE_PERCENT: ${MAX_AUTO_PRICE_CHANGE_PERCENT:-50.0}
+  # Same-origin přes proxy -> CORS middleware vypnutý. Wildcard/localhost/http odmítne startup guard.
+  CORS_ORIGINS: ${CORS_ORIGINS:-[]}
+  ENABLE_API_DOCS: ${ENABLE_API_DOCS:-false}
+  # 8A-2B-12A / 12B: v production povinné (startup guard odmítne false): MFA správců a retence osobních údajů.
+  MFA_REQUIRED_FOR_ADMINS: ${MFA_REQUIRED_FOR_ADMINS:-true}
+  RETENTION_ENABLED: ${RETENTION_ENABLED:-true}
+  # Lhůty retence (dny; 0 = kategorie vypnutá). Výchozí hodnoty jsou návrh — konečné určí správce údajů (Demo Retail).
+  RETENTION_AUDIT_IP_DAYS: ${RETENTION_AUDIT_IP_DAYS:-180}
+  RETENTION_NOTIFICATIONS_DAYS: ${RETENTION_NOTIFICATIONS_DAYS:-90}
+  RETENTION_DEACTIVATED_USER_DAYS: ${RETENTION_DEACTIVATED_USER_DAYS:-365}
+  RETENTION_MFA_PENDING_DAYS: ${RETENTION_MFA_PENDING_DAYS:-1}
+  # Limit těla požadavku v aplikaci (proxy má vlastní, přísnější — deploy/caddy/Caddyfile).
+  MAX_REQUEST_BODY_BYTES: ${MAX_REQUEST_BODY_BYTES:-5242880}
+  # NOTIFY-2: e-mailové notifikace — defaultně VYPNUTO; startup guard validuje, pokud true.
+  NOTIFY_EMAIL_ENABLED: ${NOTIFY_EMAIL_ENABLED:-false}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
+  SMTP_USERNAME: ${SMTP_USERNAME:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-}
+  SMTP_TIMEOUT_SECONDS: ${SMTP_TIMEOUT_SECONDS:-10}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://${ESL_SITE_ADDRESS}}
+  # SEC-PROD-2: rate limiting loginu/refresh (Redis). Výchozí hodnoty viz app/core/config.py.
+  RATE_LIMIT_FAIL_OPEN: ${RATE_LIMIT_FAIL_OPEN:-true}
+  LOGIN_RATE_LIMIT_ACCOUNT_MAX: ${LOGIN_RATE_LIMIT_ACCOUNT_MAX:-5}
+  LOGIN_RATE_LIMIT_IP_FAILED_MAX: ${LOGIN_RATE_LIMIT_IP_FAILED_MAX:-20}
+  # SEC-PROD-2: CSV import jen z <dir>/<tenant_id>/ (prázdné = CSV integrace vypnuté, fail closed).
+  INTEGRATION_CSV_BASE_DIR: ${INTEGRATION_CSV_BASE_DIR:-}
+
+x-backend-depends: &backend-depends
+  db:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
+services:
+  proxy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "${ESL_HTTP_PORT:-80}:80"
+      - "${ESL_HTTPS_PORT:-443}:443"
+    environment:
+      ESL_SITE_ADDRESS: ${ESL_SITE_ADDRESS:?}
+      ESL_TLS: ${ESL_TLS:-internal}
+      ESL_HSTS: ${ESL_HSTS:-max-age=31536000}
+    volumes:
+      - ./deploy/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/caddy/certs:/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      esl:
+        # Statická IP = jediná adresa, od které backend (uvicorn FORWARDED_ALLOW_IPS)
+        # přijímá X-Forwarded-For/Proto. uvicorn 0.30 nepodporuje CIDR.
+        ipv4_address: ${ESL_PROXY_IP:-172.30.57.10}
+    depends_on:
+      backend:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    logging: *logging
+
+  frontend:
+    build:
+      context: ./frontend
+      target: prod
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ""
+    image: ${ESL_IMAGE_PREFIX:-}esl-frontend:${ESL_IMAGE_TAG:?}
+    restart: unless-stopped
+    <<: *hardening
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks: [esl]
+    logging: *logging
+
+  backend:
+    build:
+      context: ./backend
+      target: prod
+    <<: [*backend-image, *hardening]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      FORWARDED_ALLOW_IPS: ${ESL_PROXY_IP:-172.30.57.10}
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+    healthcheck:
+      # Process liveness — NE /ready (dočasný výpadek DB/Redis nesmí značit proces za mrtvý).
+      test: ["CMD", "python", "-m", "app.ops_cli", "live"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  celery_worker:
+    <<: [*backend-image, *hardening]
+    # PERF-2A: výchozí fronta `celery` — minutové periodické tasky, update joby, retry, notifikace.
+    # poll_device_states sem NEJDE (routing v app/worker.py -> fronta `polling`), takže dlouhý poll
+    # nikdy neobsadí sloty těchto kritických tasků.
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/5): procesy fronty `celery` (minutové úlohy) se recyklují po 50 úlohách.
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "celery", "--concurrency=${CELERY_WORKER_CONCURRENCY:-2}", "--max-tasks-per-child=${CELERY_MAX_TASKS_PER_CHILD:-50}"]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      # PERF-2A DB connection budget: prefork child zpracovává 1 task naráz (1 Session + evidence) —
+      # 2 + 2 spojení na proces stačí (výchozí 5 + 10 by zbytečně zvyšovalo worst case).
+      DB_POOL_SIZE: ${CELERY_DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${CELERY_DB_MAX_OVERFLOW:-2}
+    # Warm shutdown: SIGTERM -> worker dokončí rozběhnuté tasky (dlouhá campaign reconciliace
+    # nebo velký update job), pak SIGKILL.
+    stop_signal: SIGTERM
+    stop_grace_period: 360s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  celery_worker_polling:
+    <<: [*backend-image, *hardening]
+    # PERF-2A: dedikovaný worker fronty `polling` (jen poll_device_states). concurrency 1 +
+    # prefetch 1: poll běží vždy nejvýš jednou na tento worker; napříč workery/replikami navíc
+    # platí distribuovaný overlap lock (app/core/task_lock.py). Zdraví: `ops_cli worker` (ping
+    # tohoto uzlu) + /api/ops/status (stale poll, backlog fronty `polling`).
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/16): pool vláken (1 vlákno) místo forku na každý průchod — paměť je plošina, ne pila
+    # (prefork + --max-tasks-per-child=1: každý průchod v čerstvém dítěti, copy-on-write stránek rodiče = +70 %).
+    # Hlavní vlákno dál obsluhuje broker a ping (`ops_cli worker`).
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "polling", "--pool=threads", "--concurrency=1", "--prefetch-multiplier=1"]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      # 8A-SCALE-1G (ADR 8A-SCALE-1G/8): gateway vlny souběžně (POLL_GATEWAY_CONCURRENCY=4, spojení na vlákno) + rezerva.
+      DB_POOL_SIZE: ${CELERY_POLLING_DB_POOL_SIZE:-4}
+      DB_MAX_OVERFLOW: ${CELERY_POLLING_DB_MAX_OVERFLOW:-2}
+    # Poll trvá desítky sekund; přerušený poll neblokuje další (lock vyprší po TTL, stav po zařízeních).
+    stop_signal: SIGTERM
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  celery_worker_updates:
+    <<: [*backend-image, *hardening]
+    # PERF-2C: dedikovaný worker fronty `updates` — chunky ESL update položek z hromadných fan-outů
+    # (campaign/promo reconciliace, ERP sync, plánované ceny), celé update joby a jejich automatické retry.
+    # Prefetch 1: chunk (max ESL_UPDATE_CHUNK_SIZE položek) se nevyzvedne dřív, než má worker volný slot.
+    # Každý prefork child drží nejvýš 1 DB session -> pool 1 + 1 (worst case viz deploy/README.md kap. 13).
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "updates", "--concurrency=${CELERY_UPDATES_CONCURRENCY:-8}", "--prefetch-multiplier=1", "--max-tasks-per-child=${CELERY_UPDATES_MAX_TASKS_PER_CHILD:-200}"]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "1"
+      DB_MAX_OVERFLOW: "1"
+    # Rozběhnutý chunk se dokončí; nezpracované položky zůstávají QUEUED v DB a redispatch sweeper
+    # je pošle znovu (8A-SCALE-1F: po vypršení převzetí části dávky, do 2 minut) — žádná ztráta záměru při restartu.
+    # 8A-SCALE-1F: část dávky operace jen PŘIPRAVÍ (render, desired stav, operace QUEUED); odesílá worker fronty
+    # `hardware`, kterému operace férově uvolňuje dispatcher.
+    stop_signal: SIGTERM
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  celery_worker_dispatch:
+    <<: [*backend-image, *hardening]
+    # 8A-SCALE-1F: VLASTNÍ fronta a worker dispatcheru — tick, doplnění slotů (refill), zdraví bran a sweepy
+    # (ztracené části dávek, uvízlé retry). Nikdy ve frontě s dávkami / renderem ani s odesíláním: úlohy
+    # dispatcheru nesmí čekat za prací, kterou samy řídí. Concurrency 2: tick a doplnění mohou běžet vedle sebe;
+    # souběh hlídá PostgreSQL (zámek sweepu, zámek rozpočtů). Recyklace: úlohy jsou krátké a je jich hodně.
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "dispatch", "--concurrency=2", "--prefetch-multiplier=1", "--max-tasks-per-child=5000"]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "1"
+      DB_MAX_OVERFLOW: "1"
+    stop_signal: SIGTERM
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  celery_worker_hardware:
+    <<: [*backend-image, *hardening]
+    # 8A-SCALE-1F: fronta `hardware` — fyzické provedení operací (odeslání + zpětné čtení). Pool VLÁKEN: úloha
+    # většinu času čeká na bránu. Kapacita = repliky × vlákna a MUSÍ být nejméně rozpočet připojení + 25 %
+    # (výchozí 8 × 16 = 128 pro HW_DISPATCH_PROVIDER_LIMIT 100) — jinak je stropem propustnosti executor, ne
+    # rozpočet (DEVELOPMENT/RUNBOOK.md, „Fronty a workery“). Víc procesů s menším poolem místo jednoho velkého:
+    # příprava a finalizace kroku je práce v Pythonu (GIL). Jen adaptéry s thread_safe=True; ostatní jdou do
+    # `hardware_serial`. Během I/O úloha nedrží DB spojení, proto stačí malý pool na proces.
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "hardware", "--pool=threads", "--concurrency=${CELERY_HARDWARE_THREADS:-16}", "--prefetch-multiplier=1"]
+    restart: unless-stopped
+    deploy:
+      replicas: ${CELERY_HARDWARE_REPLICAS:-8}
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: ${CELERY_HARDWARE_DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${CELERY_HARDWARE_DB_MAX_OVERFLOW:-1}
+    # Rozběhnutý krok doběhne (nejdéle timeout adaptéru); nedoběhnutý převezme dispatcher po vypršení převzetí.
+    stop_signal: SIGTERM
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  celery_worker_hardware_serial:
+    <<: [*backend-image, *hardening]
+    # 8A-SCALE-1F: fronta `hardware_serial` — operace adaptérů, které NEdeklarují thread-safety: každá ve vlastním
+    # procesu (prefork), nikdy ve vlákně. Simulátor sem nepatří; bez takového adaptéru je worker nečinný.
+    command: ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=INFO", "-Q", "hardware_serial", "--concurrency=${CELERY_HARDWARE_SERIAL_CONCURRENCY:-2}", "--prefetch-multiplier=1", "--max-tasks-per-child=1000"]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: "1"
+      DB_MAX_OVERFLOW: "1"
+    stop_signal: SIGTERM
+    stop_grace_period: 120s
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.ops_cli", "worker"]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 60s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  celery_beat:
+    <<: [*backend-image, *hardening]
+    # Pevné jméno kontejneru = Docker fyzicky nedovolí druhou instanci (--scale selže).
+    container_name: ${ESL_BEAT_CONTAINER_NAME:-esl-prod-celery-beat}
+    # HeartbeatPersistentScheduler se aktivuje přes celery_app.conf.beat_scheduler (app/worker.py);
+    # schedule soubor v persistentním volume, NIKDY v image.
+    command: ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=INFO", "--schedule=/var/lib/celery/celerybeat-schedule"]
+    restart: unless-stopped
+    environment:
+      <<: *backend-env
+      DB_POOL_SIZE: ${CELERY_DB_POOL_SIZE:-2}
+      DB_MAX_OVERFLOW: ${CELERY_DB_MAX_OVERFLOW:-2}
+    volumes:
+      - beat_schedule:/var/lib/celery
+    healthcheck:
+      # OPS-2 Redis heartbeat publikovaný scheduler smyčkou TOHOTO kontejneru.
+      test: ["CMD", "python", "-m", "app.ops_cli", "beat"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    depends_on: *backend-depends
+    networks: [esl]
+    logging: *logging
+
+  migrate:
+    <<: [*backend-image, *hardening]
+    # Jednorázový job (advisory lock v alembic/env.py). Aplikace sama NIKDY nemigruje.
+    # SEC-PROD-4: běží jako OWNER; po migraci idempotentně provisionuje aplikační roli a granty
+    # (i pro nově vytvořené tabulky) — funguje i na existujícím clusteru, bez rebuildu.
+    command: ["sh", "-c", "alembic upgrade head && python -m app.ops_cli db-roles"]
+    restart: "no"
+    environment:
+      <<: *backend-env
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:?}
+      ESL_DB_APP_USER: ${ESL_DB_APP_USER:?}
+      ESL_DB_APP_PASSWORD: ${ESL_DB_APP_PASSWORD:?}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [esl]
+    logging: *logging
+
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+      POSTGRES_DB: ${POSTGRES_DB:?}
+    # 8A-SCALE-1F: worst case spojení s workery dispatcheru a odesílání je ~116 (deploy/README.md kap. 13) — nad
+    # výchozích 100. Skutečná špička při zátěži 100 000 cenovek byla pod 60; rezerva je pro souběh všech poolů.
+    # 8A-SCALE-1G (ADR 8A-SCALE-1G/5): WAL — checkpoint nejvýš jednou za 15 min / 4 GB WAL (obrazy celých stránek po
+    # checkpointu byly polovina WAL při 100 000 cenovkách) a komprese obrazů lz4. Daň: delší obnova po pádu (přehrání až
+    # ~4 GB WAL) a pg_wal až ~4 GB navíc na disku (deploy/README.md).
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/12): bez JIT — aplikace posílá krátké OLTP dotazy; na benchi JIT kompiloval dotazy
+    # s nadhodnoceným odhadem ceny 0,2–2,4 s, samotný dotaz trval pod 1 ms až desítky ms.
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-150}",
+              "-c", "checkpoint_timeout=${POSTGRES_CHECKPOINT_TIMEOUT:-15min}", "-c", "max_wal_size=${POSTGRES_MAX_WAL_SIZE:-4GB}",
+              "-c", "wal_compression=lz4", "-c", "jit=off"]
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/12): výchozích 64 MB /dev/shm nestačí na dynamickou sdílenou paměť paralelních
+    # operací (VACUUM, hash join) — bench: "could not resize shared memory segment". Strop, ne rezervace.
+    shm_size: ${POSTGRES_SHM_SIZE:-1gb}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [esl]
+    logging: *logging
+
+  backup:
+    # SEC-PROD-4: automatické šifrované zálohy + retence + off-site + pravidelný restore-check
+    # (backend/app/backup_tool.py, postup a RPO/RTO v deploy/README.md §5).
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.backup
+    image: ${ESL_IMAGE_PREFIX:-}esl-backup:${ESL_IMAGE_TAG:?}
+    restart: unless-stopped
+    <<: *hardening
+    environment:
+      # libpq prostředí (heslo nikdy v argv/logu). Owner účet: pg_dump celé DB + createdb/dropdb
+      # dočasné restore-check DB (aplikační role CREATEDB nemá).
+      PGHOST: db
+      PGPORT: "5432"
+      PGUSER: ${POSTGRES_USER:?}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?}
+      PGDATABASE: ${POSTGRES_DB:?}
+      ESL_BACKUP_DIR: /backups
+      ESL_BACKUP_AGE_RECIPIENTS_FILE: /keys/recipients.txt
+      ESL_BACKUP_AGE_IDENTITY_FILE: ${ESL_BACKUP_AGE_IDENTITY_FILE:-/keys/identity.txt}
+      ESL_BACKUP_INTERVAL_SECONDS: ${ESL_BACKUP_INTERVAL_SECONDS:-86400}
+      ESL_BACKUP_RETENTION_DAYS: ${ESL_BACKUP_RETENTION_DAYS:-14}
+      ESL_BACKUP_KEEP_MIN: ${ESL_BACKUP_KEEP_MIN:-7}
+      ESL_RESTORE_CHECK_INTERVAL_SECONDS: ${ESL_RESTORE_CHECK_INTERVAL_SECONDS:-604800}
+      ESL_BACKUP_OFFSITE_DIR: ${ESL_BACKUP_OFFSITE_DIR:-}
+      ESL_BACKUP_OFFSITE_COMMAND: ${ESL_BACKUP_OFFSITE_COMMAND:-}
+    volumes:
+      - backups:/backups
+      # age klíče (recipients.txt = veřejný klíč; identity.txt = privátní, jen pro restore-check).
+      - ${ESL_BACKUP_KEYS_DIR:-./deploy/backup-keys}:/keys:ro
+      # Off-site cíl připojený z hostu (NFS/SMB/rclone mount...). Aktivní jen s ESL_BACKUP_OFFSITE_DIR=/offsite.
+      - ${ESL_BACKUP_OFFSITE_HOST_DIR:-./deploy/backup-offsite}:/offsite
+    healthcheck:
+      # unhealthy = poslední záloha/restore-check selhaly nebo poslední úspěšná záloha je starší než limit.
+      test: ["CMD", "python", "-m", "app.backup_tool", "health"]
+      interval: 5m
+      timeout: 30s
+      retries: 1
+      start_period: 30m
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    networks: [esl]
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?}
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?}
+    command:
+      - sh
+      - -c
+      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --appendfsync everysec --maxmemory-policy noeviction
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      # Autentizovaný PING (heslo z REDISCLI_AUTH, ne na příkazové řádce).
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [esl]
+    logging: *logging
+
+networks:
+  esl:
+    ipam:
+      config:
+        - subnet: ${ESL_NETWORK_SUBNET:-172.30.57.0/24}
+          # PERF-2C: dynamické adresy ostatních kontejnerů JEN z horní poloviny subnetu — statická IP
+          # proxy (ESL_PROXY_IP, důvěryhodná pro X-Forwarded-*) tak nikdy nepřipadne jinému kontejneru
+          # (s 9+ službami ji dřív mohl při startu obsadit worker a proxy pak nenaběhla).
+          ip_range: ${ESL_NETWORK_IP_RANGE:-172.30.57.128/25}
+
+volumes:
+  pgdata:
+  redisdata:
+  backups:
+  beat_schedule:
+  caddy_data:
+  caddy_config:

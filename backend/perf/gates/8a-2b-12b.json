@@ -1,0 +1,18 @@
+{
+  "ticket": "8A-2B-12B",
+  "declared_before_first_measurement": "2026-10-11",
+  "time_rule": "both_runs",
+  "note": "Varianty: H = 8A-2B-12A (1ca5eaa, kod pred touto zmenou), N = tento strom (8A-2B-12B). Kriteria podle sekce 7 ticketu: citace SQL hot path, pollu a ticku dispatcheru BEZE ZMENY (zadna vysvetlena vyjimka) — retence, GDPR nastroje, PyJWT ani limit tela nesmi do hot path workeru pridat dotaz; casy median parovych rozdilu <= +5 % podle pravidla konzistentni regrese (ADR 8A-2B-11P/1: regrese jen pri prekroceni limitu v OBOU bezich, kazdy >= 8 parovych kol). Vsechny varianty bezi ve stejnem image; bench image (target bench) obsahuje navic python-jose, protoze starsi varianty P, B a H ji importuji — varianta N pouziva PyJWT (doplneno po prvnim pokusu, ktery spadl pred merenim na chybejici knihovne; kriteria beze zmeny). Mereni bezi se STORE_MODE_CACHE_SECONDS=3600. Kriteria se po prvnim vysledku nemeni.",
+  "min_rounds": 8,
+  "reference": {"dir": "8a-2b-12a", "map": {"P": "P", "B": "B", "H": "N"}},
+  "counters": [
+    {"new": "N", "base": "H", "explained": {}}
+  ],
+  "times": [
+    {"metric": "hot path wall [worst]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 12A median nejvys +5 %"},
+    {"metric": "hot path wall [shared]", "new": "N", "base": "H", "max": 5.0, "why": "hot path proti 12A median nejvys +5 %"},
+    {"metric": "poll run 1 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 12A median nejvys +5 %"},
+    {"metric": "poll run 2 wall", "new": "N", "base": "H", "max": 5.0, "why": "poll proti 12A median nejvys +5 %"},
+    {"metric": "dispatcher tick median", "new": "N", "base": "H", "max": 5.0, "why": "cas ticku nejvys +5 %"}
+  ]
+}

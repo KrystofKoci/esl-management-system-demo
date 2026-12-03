@@ -1,0 +1,177 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#334155"/>
+    </marker>
+    <style>
+      .bg{fill:#ffffff}
+      .box{fill:#ffffff;stroke:#cbd5e1;stroke-width:1.5}
+      .soft{fill:#f8fafc;stroke:#cbd5e1;stroke-width:1.5}
+      .core{fill:#f5f3ff;stroke:#6d28d9;stroke-width:2}
+      .dash{fill:#ffffff;stroke:#94a3b8;stroke-width:1.5;stroke-dasharray:5 4}
+      .t{font-size:12.5px;font-weight:700;fill:#0f172a;letter-spacing:.6px}
+      .l{font-size:12.5px;fill:#334155}
+      .s{font-size:11px;fill:#64748b}
+      .h1{font-size:26px;font-weight:700;fill:#0f172a}
+      .h2{font-size:14px;fill:#475569}
+      .ln{stroke:#334155;stroke-width:1.5;fill:none}
+      .n{font-size:11px;font-weight:700;fill:#ffffff}
+      .step{font-size:12px;fill:#0f172a}
+    </style>
+  </defs>
+
+  <rect class="bg" width="1200" height="800"/>
+
+  <text x="40" y="48" class="h1">Multi-tenant ESL Management System</text>
+  <text x="40" y="72" class="h2">Electronic shelf labels for retail chains: from a price change to a confirmed label, with monitoring and audit.</text>
+
+  <!-- Row 1: inputs -->
+  <rect class="soft" x="40" y="100" width="240" height="70" rx="8"/>
+  <text x="56" y="124" class="t">OPERATORS &amp; ADMINS</text>
+  <text x="56" y="144" class="l">Role-based access, 2FA login</text>
+  <text x="56" y="160" class="s">store · region · whole network</text>
+
+  <rect class="soft" x="340" y="100" width="150" height="70" rx="8"/>
+  <text x="356" y="124" class="t">PRICE DATA</text>
+  <text x="356" y="144" class="l">ERP import / CSV</text>
+  <text x="356" y="160" class="s">products, prices, stores</text>
+
+  <rect class="soft" x="510" y="100" width="150" height="70" rx="8"/>
+  <text x="526" y="124" class="t">CONTENT</text>
+  <text x="526" y="144" class="l">Label templates</text>
+  <text x="526" y="160" class="s">campaigns, versions</text>
+
+  <!-- Row 2 -->
+  <rect class="box" x="40" y="230" width="240" height="110" rx="8"/>
+  <text x="56" y="254" class="t">FRONTEND</text>
+  <text x="56" y="276" class="l">Next.js · React · TypeScript</text>
+  <text x="56" y="296" class="l">Dashboard by exception</text>
+  <text x="56" y="316" class="l">Products, labels, audit log</text>
+
+  <rect class="core" x="340" y="230" width="320" height="110" rx="8"/>
+  <text x="356" y="254" class="t" fill="#6d28d9">BACKEND CORE · single source of truth</text>
+  <text x="356" y="276" class="l">FastAPI REST API</text>
+  <text x="356" y="296" class="l">JWT · RBAC · tenant isolation</text>
+  <text x="356" y="316" class="l">Business rules, update jobs, audit log</text>
+
+  <rect class="box" x="720" y="230" width="200" height="110" rx="8"/>
+  <text x="736" y="254" class="t">DATABASE</text>
+  <text x="736" y="276" class="l">PostgreSQL</text>
+  <text x="736" y="296" class="l">Desired vs. confirmed state</text>
+  <text x="736" y="316" class="l">Versioned migrations</text>
+
+  <rect class="box" x="960" y="230" width="200" height="110" rx="8"/>
+  <text x="976" y="254" class="t">BROKER &amp; CACHE</text>
+  <text x="976" y="276" class="l">Redis</text>
+  <text x="976" y="296" class="l">Queues · locks</text>
+  <text x="976" y="316" class="l">Rate limits</text>
+
+  <!-- Row 3 -->
+  <rect class="box" x="40" y="420" width="240" height="110" rx="8"/>
+  <text x="56" y="444" class="t">SCHEDULER</text>
+  <text x="56" y="466" class="l">Periodic health polling</text>
+  <text x="56" y="486" class="l">Reconciliation runs</text>
+  <text x="56" y="506" class="l">Lease and retry cleanup</text>
+
+  <rect class="box" x="340" y="420" width="320" height="110" rx="8"/>
+  <text x="356" y="444" class="t">BACKGROUND WORKERS</text>
+  <text x="356" y="466" class="l">Asynchronous update pipeline (Celery)</text>
+  <text x="356" y="486" class="l">Fair dispatcher: batches per store</text>
+  <text x="356" y="506" class="l">Retries, backoff, circuit breaker</text>
+
+  <rect class="box" x="720" y="420" width="200" height="110" rx="8"/>
+  <text x="736" y="444" class="t">DEVICE ADAPTER LAYER</text>
+  <text x="736" y="466" class="l">Vendor-independent interface</text>
+  <text x="736" y="486" class="l">Simulator adapter (active)</text>
+  <text x="736" y="506" class="l">Vendor adapters plug in here</text>
+
+  <rect class="box" x="960" y="420" width="200" height="110" rx="8"/>
+  <text x="976" y="444" class="t">STORES</text>
+  <text x="976" y="466" class="l">Gateways per store</text>
+  <text x="976" y="486" class="l">Shelf labels</text>
+  <text x="976" y="506" class="l">Readback confirms the price</text>
+
+  <!-- Arrows: inputs -->
+  <path class="ln" d="M160 170 V230" marker-end="url(#a)"/>
+  <path class="ln" d="M415 170 V230" marker-end="url(#a)"/>
+  <path class="ln" d="M585 170 V230" marker-end="url(#a)"/>
+
+  <!-- frontend <-> backend -->
+  <path class="ln" d="M280 285 H340" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="310" y="275" class="s" text-anchor="middle">REST</text>
+
+  <!-- backend -> db -->
+  <path class="ln" d="M660 285 H720" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="690" y="275" class="s" text-anchor="middle">ORM</text>
+
+  <!-- backend -> workers -->
+  <path class="ln" d="M500 340 V420" marker-end="url(#a)"/>
+  <text x="510" y="400" class="s">enqueue jobs</text>
+
+  <!-- workers -> redis -->
+  <path class="ln" d="M620 420 V380 H1060 V340" marker-end="url(#a)" marker-start="url(#a)"/>
+  <text x="1050" y="372" class="s" text-anchor="end">queues · locks · limits</text>
+
+  <!-- workers -> db -->
+  <path class="ln" d="M820 380 V340" marker-end="url(#a)"/>
+
+  <!-- scheduler -> workers -->
+  <path class="ln" d="M280 475 H340" marker-end="url(#a)"/>
+
+  <!-- workers <-> adapter -->
+  <path class="ln" d="M660 475 H720" marker-end="url(#a)" marker-start="url(#a)"/>
+
+  <!-- adapter <-> stores -->
+  <path class="ln" d="M920 475 H960" marker-end="url(#a)" marker-start="url(#a)"/>
+
+  <!-- Row 4: cross-cutting -->
+  <text x="40" y="578" class="s" font-weight="700" letter-spacing="1">ACROSS EVERY LAYER</text>
+
+  <rect class="dash" x="40" y="590" width="265" height="90" rx="8"/>
+  <text x="56" y="614" class="t">SECURITY</text>
+  <text x="56" y="634" class="l">JWT, bcrypt, TOTP two-factor</text>
+  <text x="56" y="652" class="l">Encrypted secrets, rate limiting</text>
+  <text x="56" y="670" class="l">Tenant isolation tests</text>
+
+  <rect class="dash" x="325" y="590" width="265" height="90" rx="8"/>
+  <text x="341" y="614" class="t">MONITORING &amp; HEALTH</text>
+  <text x="341" y="634" class="l">Offline and battery alerts</text>
+  <text x="341" y="652" class="l">Health checks, readback recheck</text>
+  <text x="341" y="670" class="l">Metrics and performance harness</text>
+
+  <rect class="dash" x="610" y="590" width="265" height="90" rx="8"/>
+  <text x="626" y="614" class="t">QUALITY</text>
+  <text x="626" y="634" class="l">2,600+ automated backend tests</text>
+  <text x="626" y="652" class="l">End-to-end browser tests</text>
+  <text x="626" y="670" class="l">Load tests up to 250k labels</text>
+
+  <rect class="dash" x="895" y="590" width="265" height="90" rx="8"/>
+  <text x="911" y="614" class="t">DEPLOYMENT</text>
+  <text x="911" y="634" class="l">Docker Compose</text>
+  <text x="911" y="652" class="l">Cloud or on-premises</text>
+  <text x="911" y="670" class="l">Backup and restore runbooks</text>
+
+  <!-- Flow strip -->
+  <rect x="40" y="712" width="1120" height="52" rx="26" fill="#0f172a"/>
+  <g>
+    <circle cx="72" cy="738" r="11" fill="#6d28d9"/><text x="72" y="742" class="n" text-anchor="middle">1</text>
+    <text x="90" y="742" class="step" fill="#ffffff" style="fill:#fff">Price changes</text>
+
+    <circle cx="232" cy="738" r="11" fill="#6d28d9"/><text x="232" y="742" class="n" text-anchor="middle">2</text>
+    <text x="250" y="742" class="step" style="fill:#fff">Update job queued</text>
+
+    <circle cx="416" cy="738" r="11" fill="#6d28d9"/><text x="416" y="742" class="n" text-anchor="middle">3</text>
+    <text x="434" y="742" class="step" style="fill:#fff">Fair batch dispatch</text>
+
+    <circle cx="600" cy="738" r="11" fill="#6d28d9"/><text x="600" y="742" class="n" text-anchor="middle">4</text>
+    <text x="618" y="742" class="step" style="fill:#fff">Label updated</text>
+
+    <circle cx="760" cy="738" r="11" fill="#6d28d9"/><text x="760" y="742" class="n" text-anchor="middle">5</text>
+    <text x="778" y="742" class="step" style="fill:#fff">Readback confirms</text>
+
+    <circle cx="950" cy="738" r="11" fill="#6d28d9"/><text x="950" y="742" class="n" text-anchor="middle">6</text>
+    <text x="968" y="742" class="step" style="fill:#fff">Audit and dashboard</text>
+  </g>
+
+  <text x="40" y="786" class="s">Status: runs against a device simulator. Connecting real vendor hardware is the next step.</text>
+</svg>

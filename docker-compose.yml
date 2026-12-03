@@ -1,0 +1,160 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: esl
+      POSTGRES_PASSWORD: esl
+      POSTGRES_DB: esl_management
+    # 8A-SCALE-1G (ADR 8A-SCALE-1G/5): méně checkpointů = méně obrazů celých stránek ve WAL; komprese obrazů lz4.
+    # 8A-SCALE-2F (ADR 8A-SCALE-2F/12): bez JIT — krátké OLTP dotazy, kompilace stála víc než dotaz (až 2,4 s).
+    command: ["postgres", "-c", "checkpoint_timeout=15min", "-c", "max_wal_size=4GB", "-c", "wal_compression=lz4",
+              "-c", "jit=off"]
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - esl_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U esl -d esl_management"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      target: dev
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://esl:esl@db:5432/esl_management
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  celery_worker:
+    build:
+      context: ./backend
+      target: dev
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://esl:esl@db:5432/esl_management
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    # PERF-2A/2C: dev = jeden worker pro fronty celery + polling + updates (+ hardware_serial: operace adaptérů bez
+    # deklarované thread-safety). 8A-SCALE-1F: dispatcher a odesílání mají vlastní workery níže. Recyklace procesů
+    # (--max-tasks-per-child) drží paměť dlouho běžícího workeru stabilní (8A-SCALE-2F, ADR 8A-SCALE-2F/5: po 50 úlohách).
+    command: celery -A app.worker.celery_app worker --loglevel=info -Q celery,polling,updates,hardware_serial --max-tasks-per-child=50
+
+  # 8A-SCALE-1F: fronta `dispatch` — tick dispatcheru, doplnění slotů, zdraví bran a sweepy. Vlastní worker, aby
+  # nikdy nečekaly za dávkami, renderem ani za odesíláním.
+  celery_worker_dispatch:
+    build:
+      context: ./backend
+      target: dev
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://esl:esl@db:5432/esl_management
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.worker.celery_app worker --loglevel=info -Q dispatch --concurrency=2 --prefetch-multiplier=1 --max-tasks-per-child=5000
+
+  # 8A-SCALE-1F: fronta `hardware` — fyzické provedení operací. Pool VLÁKEN: úloha většinu času čeká na bránu, takže
+  # jeden proces obslouží desítky souběžných odeslání (session na úlohu, během I/O žádné DB spojení).
+  celery_worker_hardware:
+    build:
+      context: ./backend
+      target: dev
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://esl:esl@db:5432/esl_management
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+      DB_POOL_SIZE: "8"
+      DB_MAX_OVERFLOW: "8"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.worker.celery_app worker --loglevel=info -Q hardware --pool=threads --concurrency=32 --prefetch-multiplier=1
+
+  celery_beat:
+    build:
+      context: ./backend
+      target: dev
+    env_file:
+      - ./backend/.env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://esl:esl@db:5432/esl_management
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      CELERY_RESULT_BACKEND: redis://redis:6379/1
+    volumes:
+      - ./backend:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.worker.celery_app beat --loglevel=info
+
+  frontend:
+    build:
+      context: ./frontend
+      target: dev
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8000
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - backend
+    command: npm run dev
+
+volumes:
+  esl_pgdata:
